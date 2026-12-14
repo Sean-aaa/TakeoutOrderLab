@@ -1,0 +1,4 @@
+<resources>
+    <string name="order_import_label">饭价簿 · 免截图导入与比价</string>
+    <string name="order_import_description">主动开始后，读取美团或淘宝闪购订单、辅助密令领券及只读重算价格，绝不点击付款或提交订单。识别结果留在手机上。</string>
+</resources>

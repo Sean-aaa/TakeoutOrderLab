@@ -1,0 +1,32 @@
+# Gradle & Build outputs
+.gradle/
+build/
+**/build/
+*.class
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Local configuration and signing keys
+local.properties
+*.keystore
+*.jks
+*.p12
+.env
+.env.*
+
+# IDE files
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.cxx/
+captures/
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp

@@ -416,7 +416,7 @@ public final class MainActivity extends Activity {
         if (activeMode == MODE_CURRENT_CHECKOUT) {
             PriceCompareEngine.ComparisonCard card = computeCurrentCheckoutCard();
             if (card != null && card.foundBetterDeal) {
-                statusLabel.setText("当前订单找到更优惠价 · 立省 " + formatMoney(card.savingsFen));
+                statusLabel.setText("当前订单 · 预计省 " + formatMoney(card.savingsFen));
                 statusLabel.setTextColor(MT_RED);
             } else if (!lastNotice.isEmpty()) {
                 statusLabel.setText(lastNotice);
@@ -425,7 +425,7 @@ public final class MainActivity extends Activity {
                 statusLabel.setText("已对比当前订单 · 点「比」重新检测当前结算页");
                 statusLabel.setTextColor(MT_SUB);
             } else {
-                statusLabel.setText("停在美团/淘宝闪购结算页后，点「比」经多条口令层层比价");
+                statusLabel.setText("停在美团/淘宝闪购结算页后，点「比」核对双平台优惠");
                 statusLabel.setTextColor(MT_SUB);
             }
             return;
@@ -441,7 +441,7 @@ public final class MainActivity extends Activity {
             }
         }
         if (betterCount > 0) {
-            statusLabel.setText("发现 " + betterCount + " 单更优惠 · 最高立省 " + formatMoney(maxSave));
+            statusLabel.setText("发现 " + betterCount + " 单更优惠 · 最高预计省 " + formatMoney(maxSave));
             statusLabel.setTextColor(MT_RED);
         } else if (!lastNotice.isEmpty()) {
             statusLabel.setText(lastNotice);
@@ -450,7 +450,7 @@ public final class MainActivity extends Activity {
             statusLabel.setText("已展示 " + cards.size() + " 单历史比价 · 点「省」刷新双平台实测");
             statusLabel.setTextColor(MT_SUB);
         } else {
-            statusLabel.setText("点一下「省」，自动读取历史订单并经多条口令层层比价");
+            statusLabel.setText("点一下「省」，自动读取历史订单并核对双平台优惠");
             statusLabel.setTextColor(MT_SUB);
         }
     }
@@ -585,7 +585,7 @@ public final class MainActivity extends Activity {
 
             View gap = new View(this);
             priceRow.addView(gap, new LinearLayout.LayoutParams(dp(8), 1));
-            String winTag = shortPlatform(card.bestPlatform) + " 实省" + formatMoney(card.savingsFen);
+            String winTag = shortPlatform(card.bestPlatform) + " 预计省" + formatMoney(card.savingsFen);
             priceRow.addView(pill(winTag, MT_RED_SOFT, MT_RED));
         } else if (!isCurrentCheckout && !card.originalPlatform.isEmpty() && !OrderAnalysis.UNKNOWN.equals(card.originalPlatform)) {
             View gap = new View(this);
@@ -618,9 +618,13 @@ public final class MainActivity extends Activity {
         compareStrip.addView(mtTv, new LinearLayout.LayoutParams(0, -2, 1f));
         compareStrip.addView(tbTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        TextView priceHint = label("餐品合计可能不含购卡费，优惠以支付页为准", 11f, MT_SUB, false);
+        priceHint.setPadding(0, dp(5), 0, 0);
+        box.addView(priceHint, new LinearLayout.LayoutParams(-1, -2));
+
         String extraNote = collectExtraOffersNote(card);
         if (!extraNote.isEmpty()) {
-            TextView offerTv = label("本页实测可再省：" + extraNote, 11.5f, MT_RED, true);
+            TextView offerTv = label("优惠估算（需核实）：" + extraNote, 11.5f, MT_RED, true);
             offerTv.setPadding(dp(9), dp(6), dp(9), dp(6));
             offerTv.setBackground(rounded(MT_RED_SOFT, 8));
             LinearLayout.LayoutParams offLp = new LinearLayout.LayoutParams(-1, -2);
@@ -640,8 +644,8 @@ public final class MainActivity extends Activity {
             arLp.topMargin = dp(10);
 
             String winLabel = card.foundBetterDeal
-                    ? "最优惠：" + shortPlatform(card.bestPlatform) + " " + formatMoney(card.bestTotalFen)
-                    : "实测推荐：" + shortPlatform(card.bestPlatform) + " " + formatMoney(card.bestTotalFen);
+                    ? "参考价：" + shortPlatform(card.bestPlatform) + " " + formatMoney(card.bestTotalFen)
+                    : "参考价：" + shortPlatform(card.bestPlatform) + " " + formatMoney(card.bestTotalFen);
             TextView winTv = label(winLabel, 12f, card.foundBetterDeal ? MT_RED : MT_SUB, card.foundBetterDeal);
             actionRow.addView(winTv, new LinearLayout.LayoutParams(0, -2, 1f));
 
@@ -705,7 +709,7 @@ public final class MainActivity extends Activity {
         if (!LiveOrderImport.isEnabled(this)) {
             new AlertDialog.Builder(this)
                     .setTitle("开启无障碍服务")
-                    .setMessage("开启「饭价簿」无障碍服务后，即可自动识别订单或当前结算页并经多条口令双平台比价（绝不点击付款）。")
+                    .setMessage("开启「饭价簿」无障碍服务后，即可自动识别订单或当前结算页并核对双平台优惠（绝不点击付款）。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("去开启", (d, w) -> {
                         awaitingAccessibilitySettings = true;
@@ -843,7 +847,7 @@ public final class MainActivity extends Activity {
         if ("checkout_compare".equals(result.resultKind) && appState.lastCheckout != null) {
             PriceCompareEngine.ComparisonCard card = computeCurrentCheckoutCard();
             lastNotice = (card != null && card.foundBetterDeal)
-                    ? "当前订单找到更优惠价 · 立省 " + formatMoney(card.savingsFen)
+                    ? "当前订单 · 预计省 " + formatMoney(card.savingsFen)
                     : "已识别当前订单：" + appState.lastCheckout.merchant + " · " + appState.lastCheckout.dishName;
         } else {
             lastNotice = result.status == null ? "已完成比价" : result.status;
@@ -958,9 +962,9 @@ public final class MainActivity extends Activity {
         if (opt == null || opt.totalFen == null) return name + " 未实测";
         if (opt.status == PriceCompareEngine.OptionStatus.LIVE_CHECKOUT_VERIFIED) {
             if (opt.rawCheckoutFen != null && opt.totalFen < opt.rawCheckoutFen) {
-                return name + "实测 " + formatMoney(opt.totalFen) + "(原" + formatMoney(opt.rawCheckoutFen) + ")";
+                return name + "预估 " + formatMoney(opt.totalFen) + "(原" + formatMoney(opt.rawCheckoutFen) + ")";
             }
-            return name + "实测 " + formatMoney(opt.totalFen);
+            return name + "合计 " + formatMoney(opt.totalFen);
         }
         return name + "历史 " + formatMoney(opt.totalFen);
     }

@@ -110,4 +110,84 @@ public class NavigationRegressionTest {
         assertFalse(OrderPageRules.isList("taobao", List.of("全部订单", "闪购未选中", "已完成", "¥24"), ""));
         assertFalse(OrderPageRules.isList("taobao", List.of("全部订单", "闪购已选中", "骑士正在送货", "¥24"), ""));
     }
+
+    private static LivePriceQuoteParser.PlatformQuote quote(String... data) {
+        List<String> lines = new java.util.ArrayList<>(List.of("确认订单", "示例餐厅", "炒饭", "打包费", "¥1", "优惠后 ¥23"));
+        lines.addAll(List.of(data));
+        return LivePriceQuoteParser.parseScreen(OrderAnalysis.TAOBAO_ELEME, "示例餐厅", "炒饭",
+                lines, List.of(), List.of(), "", 1L);
+    }
+
+    @Test public void discountIsNotTotalWhenAmountsAreSeparateNodes() {
+        assertEquals(Long.valueOf(2400), quote("合计","已优惠","¥13","¥24","立即支付","¥24").finalTotalFen);
+        assertEquals(Long.valueOf(2400), quote("合计","已优惠","¥","13","¥","24","立即支付").finalTotalFen);
+        assertEquals(Long.valueOf(2400), quote("合计 已优惠","¥13","¥24","立即支付").finalTotalFen);
+    }
+
+    @Test public void splitPayAmountIncludesPacking() {
+        assertEquals(Long.valueOf(2400), quote("立即支付","¥24").finalTotalFen);
+        assertEquals(Long.valueOf(2400), quote("提交订单","¥","24").finalTotalFen);
+    }
+
+    @Test public void neverSubstituteItemOrDiscountForMissingTotal() {
+        assertNull(quote("合计","已优惠","¥13","立即支付"));
+        assertNull(quote("立即支付"));
+    }
+
+    @Test public void sameWindowCanSupplyTitleAndDishSeparately() {
+        ReceiptRows.CheckoutSnapshot snap = ReceiptRows.checkoutFromSources(
+                List.of(row("闪购 示例餐厅(中心店)", 80, 805, 414)), W,
+                List.of(row("炒饭", 180, 882, 330), row("¥32", 764, 890, 850)), W);
+        assertNotNull(snap);
+        assertEquals("示例餐厅(中心店)", snap.merchant);
+        assertEquals("炒饭", snap.dishName);
+    }
+
+    @Test public void conflictingCheckoutSourcesAreRejected() {
+        assertNull(ReceiptRows.checkoutFromSources(List.of(row("示例餐厅(东店)", 80, 802, 422)), W,
+                List.of(row("示例餐厅(西店)", 80, 802, 422)), W));
+    }
+
+    @Test public void couponReturnCanOpenResultsWithoutSubmitEvent() {
+        List<String> lines = List.of("老地方烧烤", "地图", "问小团", "全部", "外卖", "团购",
+                "综合排序", "神券", "月售4000+ 起送¥19 免配送费", "大家还在搜");
+        assertTrue(StoreNavigation.meituanResults(lines));
+        assertFalse(StoreNavigation.meituanResults(List.of("领券中心","综合排序","起送¥19")));
+        assertFalse(StoreNavigation.meituanResults(List.of("地图","综合排序","立即支付")));
+        assertFalse(StoreNavigation.meituanResults(List.of("搜索发现","老地方烧烤","约4个结果")));
+    }
+
+    @Test public void firstDeliveryAboveCouponsAndSimilarResults() {
+        List<ReceiptRows.Label> rows = List.of(row("老地方烧烤",114,145,280),
+                row("老地方烧烤（横琴长隆店）",165,425,543), row("外卖，按钮",857,425,917),
+                row("喜欢老地方烧烤的人也喜欢",160,968,565), row("老地方烧烤(横琴国际休闲旅游岛店)",165,1554,720),
+                row("到店",857,1554,920), row("使用",35,860,122));
+        ReceiptRows.Label chosen = StoreNavigation.meituanTitle(rows, W, H, BBQ);
+        assertNotNull(chosen);
+        assertEquals(425,chosen.top);
+        assertEquals("老地方烧烤(横琴长隆店)",StoreNavigation.cardName(chosen.text));
+    }
+
+    @Test public void groupedCardUsesTitleNotCouponOrFood() {
+        ReceiptRows.Label group = new ReceiptRows.Label("老地方烧烤（横琴长隆店），外卖，4.7 月售4000+ 起送¥19 免配送费，神券 使用", 21,405,923,929);
+        ReceiptRows.Label chosen = StoreNavigation.meituanTitle(List.of(group),W,H,BBQ);
+        assertNotNull(chosen);
+        assertTrue(chosen.bottom < 500 && chosen.left > 140 && chosen.right < 845);
+        assertEquals("老地方烧烤(横琴长隆店)",StoreNavigation.cardName(chosen.text));
+    }
+
+    @Test public void splitBranchAndFeesStillOpenFirstTitle() {
+        ReceiptRows.Label chosen = StoreNavigation.meituanTitle(List.of(row("老地方烧烤",165,425,341),
+                row("（横琴长隆店）",345,426,543),row("月售4000+ 起送¥19",245,480,518)), W,H,BBQ);
+        assertNotNull(chosen);
+        assertEquals("老地方烧烤(横琴长隆店)", StoreNavigation.cardName(chosen.text));
+    }
+
+    @Test public void groupedDineInOrAdDoesNotBecomeDelivery() {
+        assertNull(StoreNavigation.meituanTitle(List.of(
+                row("老地方烧烤(横琴店)，到店，月售4000+ 起送¥19",165,425,880),
+                row("喜欢老地方烧烤的人也喜欢",165,975,850),
+                row("老地方烧烤食堂(横琴店)",165,1554,580),
+                row("外卖",855,1554,918)), W,H,BBQ));
+    }
 }

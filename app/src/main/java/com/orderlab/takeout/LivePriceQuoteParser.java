@@ -376,25 +376,12 @@ public final class LivePriceQuoteParser {
                     else if (line.contains("合计") && !line.contains("吃货卡")) mealTotal = candidate;
                     else payable = candidate;
                 }
-            } else if ((line.equals("合计") || line.equals("应付") || line.equals("实付") || line.equals("预估到手"))
-                    && i + 1 < lines.size()) {
-                for (int k = i + 1; k <= Math.min(lines.size() - 1, i + 4); k++) {
-                    String nextLine = lines.get(k);
-                    if (nextLine.equals("?") || nextLine.equals("？") || nextLine.equals("已优惠") || nextLine.equals("共减")) continue;
-                    if (nextLine.startsWith("已优惠") || nextLine.startsWith("共减")) {
-                        Matcher tailMoney = Pattern.compile("已优惠\\s*[¥￥]?\\s*[0-9.]+\\s*[¥￥]\\s*" + NUM).matcher(nextLine);
-                        if (tailMoney.find()) {
-                            Long tailVal = toFen(tailMoney.group(1));
-                            if (tailVal != null && tailVal > 0) { mealTotal = tailVal; break; }
-                        }
-                        continue;
-                    }
-                    if ((nextLine.equals("¥") || nextLine.equals("￥")) && k + 1 < lines.size()) {
-                        Long nextVal = toFen(lines.get(k + 1));
-                        if (nextVal != null && nextVal > 0) { mealTotal = nextVal; break; }
-                    }
-                    Long nextVal = standaloneFen(nextLine);
-                    if (nextVal != null && nextVal > 0) { mealTotal = nextVal; break; }
+            } else if (line.matches("合计|应付|实付|预估到手|立即支付|提交订单|去支付|合计\\s*(?:已优惠|共减)")) {
+                boolean pay = line.matches("立即支付|提交订单|去支付");
+                Long amount = followingTotal(lines, i, line.endsWith("已优惠") || line.endsWith("共减"));
+                if (amount != null && amount > 0) {
+                    if (pay) payButtonTotal = amount;
+                    else mealTotal = amount;
                 }
             }
 
@@ -461,7 +448,7 @@ public final class LivePriceQuoteParser {
         // Prefer meal-only checkout total ("合计 ¥23.9" / "¥24.9 共减¥21.8") over auto-bundled membership card pay button ("立即支付 ¥26.8")
         if (mealTotal != null && mealTotal > 0) payable = mealTotal;
         else if (payButtonTotal != null && payButtonTotal > 0) payable = payButtonTotal;
-        else if (payable == null && discountedDishTotal != null && checkout) payable = discountedDishTotal;
+        // A discounted item price excludes fees and cannot establish the checkout total.
 
         if (checkout && payable != null && payable > 0) {
             List<String> effectiveCodes = claimedCodes == null ? new ArrayList<>() : new ArrayList<>(claimedCodes);
@@ -490,6 +477,7 @@ public final class LivePriceQuoteParser {
                     platform + "结算页实测（已含当前账户券）");
         }
 
+        if (checkout) return null;
         if ((store || searchCard) && (dishPrice != null || payable != null || discountedDishTotal != null)) {
             long subtotal = dishPrice != null ? dishPrice : (discountedDishTotal != null ? discountedDishTotal : payable);
             boolean alreadyCouponPrice = (dishPrice != null && dishPriceIsCoupon)
@@ -611,6 +599,34 @@ public final class LivePriceQuoteParser {
             out.add(clean);
         }
         return out;
+    }
+
+    // OCR can split each currency symbol and amount into its own node. A discount
+    // consumes the next amount, never the checkout total, even when both are equal.
+    private static Long followingTotal(List<String> lines, int start, boolean skipDiscount) {
+        for (int k = start + 1; k < lines.size() && k <= start + 7; k++) {
+            String token = lines.get(k);
+            if (token.matches("[?？]")) continue;
+            if (token.matches("已优惠|共减")) {
+                skipDiscount = true;
+                continue;
+            }
+            if (token.matches("^(?:已优惠|共减).*")) {
+                token = token.replaceFirst("^(?:已优惠|共减)\\s*", "");
+                skipDiscount = true;
+            }
+            if (token.matches("[¥￥]") && k + 1 < lines.size()) token += lines.get(++k);
+            if (skipDiscount) {
+                Matcher m = Pattern.compile("^[¥￥]?\\s*" + NUM + "\\s*(.*)$").matcher(token);
+                if (!m.matches()) return null;
+                token = m.group(2);
+                skipDiscount = false;
+                if (token.isEmpty()) continue;
+            }
+            Matcher amount = Pattern.compile("^[¥￥]?\\s*" + NUM + "元?$").matcher(token);
+            return amount.matches() ? toFen(amount.group(1)) : null;
+        }
+        return null;
     }
 
     private static Long standaloneFen(String text) {

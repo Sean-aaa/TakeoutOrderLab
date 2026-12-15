@@ -240,6 +240,17 @@ final class ReceiptRows {
         }
     }
 
+    // Both snapshots must come from one checkout window. Never splice conflicting shops or dishes.
+    static CheckoutSnapshot checkoutFromSources(List<Label> ocr, int ocrWidth, List<Label> nodes, int nodeWidth) {
+        CheckoutSnapshot a = extractCheckoutHeaderAndDish(ocr, ocrWidth);
+        CheckoutSnapshot b = extractCheckoutHeaderAndDish(nodes, nodeWidth);
+        if (!a.merchant.isEmpty() && !b.merchant.isEmpty() && !StoreNavigation.matches(a.merchant, b.merchant)) return null;
+        if (!a.dishName.isEmpty() && !b.dishName.isEmpty()
+                && LivePriceQuoteParser.dishSimilarity(a.dishName, b.dishName) < .70) return null;
+        String merchant = a.merchant.isEmpty() || !StoreNavigation.branch(b.merchant).isEmpty() ? b.merchant : a.merchant;
+        return new CheckoutSnapshot(merchant, b.dishName.isEmpty() ? a.dishName : b.dishName);
+    }
+
     static CheckoutSnapshot extractCheckoutHeaderAndDish(List<Label> input, int viewportWidth) {
         if (input == null || input.isEmpty() || viewportWidth <= 0) return new CheckoutSnapshot("", "");
         List<Label> labels = new ArrayList<>();

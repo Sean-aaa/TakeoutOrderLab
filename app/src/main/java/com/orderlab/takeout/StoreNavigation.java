@@ -62,6 +62,54 @@ final class StoreNavigation {
         return name(raw.replaceFirst("\\s*(外卖|闪购|到店|团购)$", ""));
     }
 
+    // A coupon deep link can land on the results directly, without an observed search click.
+    static boolean meituanResults(List<String> lines) {
+        boolean sort = false, tabs = false, fees = false;
+        for (String line : lines) {
+            String s = line.replaceAll("\\s+", "");
+            if (s.matches(".*(确认订单|提交订单|去支付|立即支付|确认付款|去结算|加入购物车|领券中心|输入商品名).*")) return false;
+            sort |= s.contains("综合排序") || s.contains("距离优先");
+            tabs |= s.contains("问小团") || s.contains("大家还在搜") || s.equals("地图")
+                    || s.contains("团购") || s.equals("点评");
+            fees |= s.matches(".*(起送|免配送费|配送[¥￥]).*");
+        }
+        return sort && (tabs || fees);
+    }
+
+    // Keep the title rectangle separate from any coupons/products inside a grouped card.
+    static ReceiptRows.Label meituanTitle(List<ReceiptRows.Label> rows, int w, int h, String target) {
+        java.util.ArrayList<ReceiptRows.Label> normalized = new java.util.ArrayList<>();
+        for (ReceiptRows.Label row : rows) {
+            String s = Normalizer.normalize(row.text, Normalizer.Form.NFKC).replaceAll("\\s+", "");
+            if (s.matches(".*(也喜欢|为您推荐|大家还在搜|确认收货|立即支付|提交订单|去结算).*")) continue;
+            boolean grouped = row.bottom - row.top > w * .105;
+            if (s.matches(".*(到店|堂食|团购).*") && s.startsWith(brand(target))) continue;
+            String title = s.replaceFirst("^(?:商家名称|店铺名称)[:：]?", "")
+                    .replaceFirst("^(.{2,42}?\\([^()]{1,24}店\\)).*$", "$1")
+                    .replaceFirst("[,，·|]*(外卖|闪购|按钮|进店)([,，·|].*)?$", "")
+                    .replaceFirst("[,，·|]+$", "");
+            if (!brand(target).isEmpty() && brand(target).equalsIgnoreCase(brand(title))
+                    && row.top > h * .14 && row.left < w * .60 && row.right > 0) {
+                if (grouped && (row.right - row.left < w * .45 || !s.matches(".*(月售|起送|免配送费|外卖).*"))) continue;
+                boolean delivery = s.matches(".*(起送|免配送费|外卖|配送[¥￥]).*");
+                int left = grouped ? Math.max(row.left, w * 18 / 100) : row.left;
+                int right = Math.min(row.right, w * 79 / 100);
+                int bottom = grouped ? Math.min(row.bottom, row.top + w * 8 / 100) : row.bottom;
+                if (right <= left || bottom <= row.top || bottom > h) continue;
+                for (ReceiptRows.Label peer : rows) {
+                    if (peer == row || peer.left < row.right - w*.02 || peer.left > row.right + w*.07
+                            || Math.abs(peer.top - row.top) > w*.035) continue;
+                    String part = Normalizer.normalize(peer.text, Normalizer.Form.NFKC).replaceAll("\\s+", "");
+                    if (branch(title).isEmpty() && part.matches("\\([^()]{1,24}店\\)")) title += part;
+                }
+                normalized.add(new ReceiptRows.Label(title + (delivery ? "外卖" : ""), left, row.top, right, bottom));
+            } else if (!grouped) {
+                normalized.add(new ReceiptRows.Label(s.replaceFirst("[,，]?按钮$", ""), row.left, row.top, row.right, row.bottom));
+            }
+        }
+        return deliveryCard(normalized, w, h, target, true);
+    }
+
     static ReceiptRows.Label deliveryCard(List<ReceiptRows.Label> rows, int width, int height,
                                           String target, boolean meituan) {
         String wanted = brand(target);

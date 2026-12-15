@@ -20,6 +20,7 @@ final class StoreNavigation {
         String s = Normalizer.normalize(raw, Normalizer.Form.NFKC)
                 .replaceAll("(?<=[\\p{IsHan}])\\s+(?=[\\p{IsHan}])", "")
                 .replaceAll("^[\\s|丨·•]+|[\\s>›❯→»|丨]+$", "");
+        if (s.matches("^(专人直送|商家自配送?|商家配送|平台专送|骑手配送).*(赠送|赠达|准时|悦享|赔付|送达|送餐|尊享|优享|赔送|配送).*")) return "";
         s = LOGISTICS.matcher(s).replaceAll("").trim();
         s = BADGE.matcher(s).replaceFirst("").trim();
         s = LOGISTICS.matcher(s).replaceAll("").trim();
@@ -96,6 +97,24 @@ final class StoreNavigation {
         }
         // Some WebViews hide the title after scrolling. Only trust a prior matched card with a real menu.
         return matched || tappedCard;
+    }
+
+    static boolean queryVisible(List<ReceiptRows.Label> rows, int height, String query) {
+        if (query == null || query.isBlank() || height <= 0) return false;
+        String text = query.replaceAll("\\s+", "");
+        for (ReceiptRows.Label row : rows) {
+            if (row.top >= height * .14 || row.bottom > height * .17) continue;
+            String label = row.text.replaceAll("\\s+", "");
+            if (label.equals(text) || label.equals(text + "搜索")) return true;
+        }
+        return false;
+    }
+
+    static boolean multiplePortions(List<String> lines) {
+        for (String line : lines) {
+            if (line != null && line.trim().matches("^(?:[×xX*]|数量[:：]?)\\s*(?:[2-9]|[1-9][0-9]{1,2})$")) return true;
+        }
+        return false;
     }
 
     static boolean dishField(List<String> lines, boolean confirmed, boolean openedSearch) {

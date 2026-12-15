@@ -7,6 +7,36 @@ import static org.junit.Assert.*;
 public class StoreNavigationTest {
     private static final String STORE = "西贡码头·越南餐厅(彩虹苑店)";
 
+    @Test public void onlyTheHeaderConfirmsDishInput() {
+        String q = "手工鲜虾米纸卷";
+        ReceiptRows.Label history = new ReceiptRows.Label(q, 30, 850, 372, 910);
+        ReceiptRows.Label field = new ReceiptRows.Label(q, 150, 115, 520, 172);
+        assertFalse(StoreNavigation.queryVisible(List.of(history), 2100, q));
+        assertFalse(StoreNavigation.queryVisible(List.of(field), 2100, "西贡码头"));
+        assertTrue(StoreNavigation.queryVisible(List.of(history, field), 2100, q));
+    }
+
+    @Test public void deliveryPromotionCannotReplaceStoreName() {
+        assertEquals("", StoreNavigation.keyword("专人直送悦享赠送"));
+        assertEquals("", StoreNavigation.keyword("专人直送优享配送"));
+    }
+
+    @Test public void rejectRepeatedPortionsInLivePriceChecks() {
+        assertTrue(StoreNavigation.multiplePortions(List.of("手工鲜虾米纸卷", "x2")));
+        assertTrue(StoreNavigation.multiplePortions(List.of("× 3")));
+        assertFalse(StoreNavigation.multiplePortions(List.of("×1", "共2件", "特辣", "¥0")));
+    }
+
+    @Test public void distinguishTwoPaidDishesFromFreeOptions() {
+        ReceiptRows.Label a = new ReceiptRows.Label("芒果糯米饭", 215, 440, 455, 490);
+        ReceiptRows.Label b = new ReceiptRows.Label("手工鲜虾米纸卷", 215, 700, 580, 750);
+        ReceiptRows.Label amount = new ReceiptRows.Label("¥42", 880, 440, 1000, 490);
+        assertTrue(ReceiptRows.hasMultiplePricedItems(List.of(a, b, amount,
+                new ReceiptRows.Label("¥76", 880, 700, 1000, 750)), 1080));
+        assertFalse(ReceiptRows.hasMultiplePricedItems(List.of(a, b, amount,
+                new ReceiptRows.Label("¥0", 880, 700, 1000, 750)), 1080));
+    }
+
     @Test public void deliveryBadgesNeverBecomeSearchTerms() {
         for (String s : List.of("专人直送", "专人直送 >", "商家自配", "美团专送", "当前门店", "闪购", "配送费", "查找“西贡码头”")) {
             assertEquals(s, "", LivePriceQuoteParser.searchKeywordForMerchant(s));

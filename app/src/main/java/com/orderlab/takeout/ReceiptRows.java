@@ -402,6 +402,20 @@ final class ReceiptRows {
                 .trim();
     }
 
+    static boolean hasMultiplePricedItems(List<Label> rows, int width) {
+        int first = -1;
+        for (Label row : rows) {
+            if (row.left < width * .12 || row.left > width * .48 || !product(row, width)) continue;
+            for (Label price : rows) {
+                if (price.left < width * .55 || !sameRow(row, price)
+                        || !price.text.matches("^[¥￥]\\s*[1-9]\\d*(?:\\.\\d{1,2})?$")) continue;
+                if (first >= 0 && Math.abs(first - row.top) > width * .10) return true;
+                first = row.top;
+            }
+        }
+        return false;
+    }
+
     private static boolean product(Label label, int width) {
         String text = label.text;
         if (label.left > width * .60 || label.right > width * .87 || label.right - label.left > width * .68 || height(label) > width * .18) return false;

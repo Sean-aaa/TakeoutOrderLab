@@ -246,7 +246,8 @@ public final class LiveOrderImport extends AccessibilityService {
         if (pipeline == null) return false;
         while (pipeline.stepIndex < pipeline.steps.size()) {
             PipelineStep step = pipeline.steps.get(pipeline.stepIndex++);
-            if (step.mode == Mode.REPRICE_QUOTE && pipeline.targetMerchant.isEmpty() && pipeline.targetDish.isEmpty()) {
+            if ((step.mode == Mode.REPRICE_QUOTE || step.mode == Mode.PROMO_CLAIM)
+                    && StoreNavigation.keyword(pipeline.targetMerchant).isEmpty()) {
                 continue;
             }
             // Check if target app is already active on screen so we don't need a cross-app Activity bounce!
@@ -433,7 +434,7 @@ public final class LiveOrderImport extends AccessibilityService {
         long baseFen = 0L;
         for (String line : recordText.split("\\n")) {
             if (merchant.isEmpty() && line.startsWith("商家：")) {
-                merchant = line.substring(3).trim();
+                merchant = StoreNavigation.name(line.substring(3));
             } else if (line.startsWith("菜名：")) {
                 String body = line.substring(3).trim();
                 int idx = body.indexOf(" 数量：");
@@ -457,7 +458,8 @@ public final class LiveOrderImport extends AccessibilityService {
             pipeline.targetDish = dish;
             if (baseFen > 0L) pipeline.targetBaseFen = baseFen;
             pipeline.harvestedFreshTarget = true;
-        } else if (pipeline.targetDish.isEmpty() && !dish.isEmpty()) {
+        } else if (pipeline.targetDish.isEmpty() && !dish.isEmpty()
+                && StoreNavigation.matches(pipeline.targetMerchant, merchant)) {
             pipeline.targetDish = dish;
         }
     }
@@ -568,7 +570,7 @@ public final class LiveOrderImport extends AccessibilityService {
         String pkg = OrderAnalysis.MEITUAN.equals(platformLabel) ? MEITUAN : TAOBAO;
         if (context.getPackageManager().getLaunchIntentForPackage(pkg) == null) return false;
         String keyword = LivePriceQuoteParser.searchKeywordForMerchant(merchant);
-        if (keyword.isEmpty()) keyword = cleanDishQuery(dishName);
+        if (keyword.isEmpty()) return false;
         if (!keyword.isEmpty()) copyClipboard(context, "饭价簿去下单", keyword);
         Session run = new Session(Mode.GO_TO_ORDER, pkg, 1, false, canReadCurrentTaobaoImage());
         run.targetMerchant = merchant == null ? "" : merchant.trim();
@@ -601,7 +603,7 @@ public final class LiveOrderImport extends AccessibilityService {
         String pkg = OrderAnalysis.MEITUAN.equals(platformLabel) ? MEITUAN : TAOBAO;
         if (needLaunch && context.getPackageManager().getLaunchIntentForPackage(pkg) == null) return false;
         String keyword = LivePriceQuoteParser.searchKeywordForMerchant(merchant);
-        if (keyword.isEmpty()) keyword = cleanDishQuery(dishName);
+        if (keyword.isEmpty()) return false;
         if (!keyword.isEmpty()) copyClipboard(context, "饭价簿搜店", keyword);
         Session run = new Session(Mode.REPRICE_QUOTE, pkg, 1, false, canReadCurrentTaobaoImage());
         run.fromPipeline = fromPipeline;
@@ -612,6 +614,7 @@ public final class LiveOrderImport extends AccessibilityService {
         if (fromPipeline && TAOBAO.equals(pkg) && activePipeline != null && activePipeline.enteredTaobaoStoreFromPromo) {
             activePipeline.enteredTaobaoStoreFromPromo = false;
             run.searchSubmitted = true;
+            run.matchedCardTapped = true;
             Log.d(DIAGNOSTICS, "live-reprice taobao continuing directly from 188906 领取下单 into store " + run.targetMerchant);
         }
         session = run;
@@ -1423,12 +1426,11 @@ public final class LiveOrderImport extends AccessibilityService {
                         + " extra=" + (parsed == null ? "" : parsed.extraOffersSummary)
                         + " thumbs=" + run.orderDishImages.size());
 
-                if ((!run.inspectMerchant.isEmpty() || !run.inspectDish.isEmpty())
+                if ((!StoreNavigation.keyword(run.inspectMerchant).isEmpty() && !run.inspectDish.isEmpty())
                         && (parsed != null && parsed.finalTotalFen != null)) {
                     run.inspectedBaseline = new CheckoutBaseline(
                             platformLabel,
-                            run.inspectMerchant.isEmpty() ? "当前门店" : run.inspectMerchant,
-                            run.inspectDish.isEmpty() ? "当前结算商品" : run.inspectDish,
+                            run.inspectMerchant, run.inspectDish,
                             img, parsed.finalTotalFen, System.currentTimeMillis());
                     run.bestQuote = parsed;
 
@@ -1463,11 +1465,10 @@ public final class LiveOrderImport extends AccessibilityService {
         LivePriceQuoteParser.PlatformQuote parsed = LivePriceQuoteParser.parseScreen(
                 platformLabel, snap.merchant, snap.dishName, screen.labels, screen.receiptFields(),
                 Collections.emptyList(), "", System.currentTimeMillis());
-        if ((!snap.merchant.isEmpty() || !snap.dishName.isEmpty()) && parsed != null && parsed.finalTotalFen != null) {
+        if (!StoreNavigation.keyword(snap.merchant).isEmpty() && !snap.dishName.isEmpty()
+                && parsed != null && parsed.finalTotalFen != null) {
             run.inspectedBaseline = new CheckoutBaseline(
-                    platformLabel,
-                    snap.merchant.isEmpty() ? "当前门店" : snap.merchant,
-                    snap.dishName.isEmpty() ? "当前结算商品" : snap.dishName,
+                    platformLabel, snap.merchant, snap.dishName,
                     "", parsed.finalTotalFen, System.currentTimeMillis());
             run.bestQuote = parsed;
             finishInspectCheckout(run, "已识别当前结算页", true);
@@ -1573,7 +1574,7 @@ public final class LiveOrderImport extends AccessibilityService {
                         String storeKw = LivePriceQuoteParser.searchKeywordForMerchant(run.targetMerchant);
                         Bundle args = new Bundle();
                         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, storeKw);
-                        if (inPageEdit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                        if (!storeKw.isEmpty() && inPageEdit.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
                             Label submit = findRightSideSearchSubmit(screen);
                             run.promoInPageStoreSearched = true;
                             run.promoOcrAttempts = 0;
@@ -1659,7 +1660,7 @@ public final class LiveOrderImport extends AccessibilityService {
                     // On Taobao 188906, only claim when targetMerchant appears on the page.
                     boolean matchedStore = !TAOBAO.equals(run.packageName) || run.targetMerchant.isEmpty()
                             || frame.rows.stream().anyMatch(r -> r.top >= frame.height * 0.14
-                                    && LivePriceQuoteParser.merchantSimilarity(run.targetMerchant, r.text) >= 0.50);
+                                    && StoreNavigation.matches(run.targetMerchant, r.text));
                     if (matchedStore) {
                         run.capturedVoucher = ocrVoucher;
                         if (TAOBAO.equals(run.packageName) && !run.promoClaimTapped) {
@@ -1713,8 +1714,9 @@ public final class LiveOrderImport extends AccessibilityService {
         for (Label label : screen.nodes) {
             if (label.bounds.top < screen.viewport.top + vh * 0.13 || label.bounds.bottom > screen.viewport.top + vh * 0.88) continue;
             if (label.bounds.left > screen.viewport.left + vw * 0.55) continue;
+            if ((label.node != null && label.node.isEditable()) || !StoreNavigation.matches(targetMerchant, label.text)) continue;
             double sim = LivePriceQuoteParser.merchantSimilarity(targetMerchant, label.text);
-            if (sim >= 0.55 && sim > bestSim) {
+            if (sim > bestSim) {
                 bestSim = sim;
                 matchedStore = label;
             }
@@ -1735,10 +1737,10 @@ public final class LiveOrderImport extends AccessibilityService {
 
     private void tapMatchingStorePromoClaimIfSafe(Session run, int windowId, OrderWindowOcr.Frame frame) {
         int bandTop = 0;
-        int bandBottom = frame.height;
+        int bandBottom = 0;
         if (!run.targetMerchant.isEmpty()) {
             for (ReceiptRows.Label r : frame.rows) {
-                if (r.top >= frame.height * 0.15 && LivePriceQuoteParser.merchantSimilarity(run.targetMerchant, r.text) >= 0.55) {
+                if (r.top >= frame.height * 0.15 && StoreNavigation.matches(run.targetMerchant, r.text)) {
                     bandTop = Math.max(0, r.top - 40);
                     bandBottom = Math.min(frame.height, r.bottom + (int) (frame.width * 0.65));
                     break;
@@ -1793,7 +1795,7 @@ public final class LiveOrderImport extends AccessibilityService {
                 && OrderPageRules.isCheckoutPreviewScreen(screen.labels)
                 && screenMatchesMerchant(screen.labels, run.targetMerchant);
         boolean onRealCheckout = alreadyTargetCheckout
-                || ((run.repriceCheckoutTapped || run.repriceAddTapped || run.repriceStoreTapped || !run.fromPipeline)
+                || ((run.repriceCheckoutTapped || run.repriceAddTapped || run.storeConfirmed)
                     && OrderPageRules.isCheckoutPreviewScreen(screen.labels));
         if (onRealCheckout) {
             if (run.mode == Mode.GO_TO_ORDER) {
@@ -1807,17 +1809,16 @@ public final class LiveOrderImport extends AccessibilityService {
         // STAGE 0: Before searching store, exit any stale checkout/store from an earlier session!
         // Fast-forward if already inside the exact matching store!
         if (!run.searchSubmitted) {
-            if (OrderPageRules.isStoreOrDishScreen(screen.labels)
-                    && screenMatchesMerchant(screen.labels, run.targetMerchant)) {
+            if (StoreNavigation.confirmsStore(screen.labels, run.targetMerchant, false)) {
                 run.searchSubmitted = true;
-                run.repriceStoreTapped = true;
+                run.storeConfirmed = true;
                 run.phaseSince = SystemClock.elapsedRealtime();
                 Log.d(DIAGNOSTICS, run.platform + " already in target store " + run.targetMerchant + ", fast-forwarding to dish search");
                 schedule(600);
                 return;
             }
             if (OrderPageRules.isCheckoutPreviewScreen(screen.labels)
-                    || (OrderPageRules.isStoreOrDishScreen(screen.labels)
+                    || (StoreNavigation.menu(screen.labels)
                         && !screenMatchesMerchant(screen.labels, run.targetMerchant))) {
                 if (run.backToHomeAttempts++ < 6) {
                     performGlobalAction(GLOBAL_ACTION_BACK);
@@ -1836,6 +1837,17 @@ public final class LiveOrderImport extends AccessibilityService {
             }
             schedule(CHECK_INTERVAL);
             return;
+        }
+
+        if (StoreNavigation.outsideStore(screen.labels)) {
+            run.leaveStore();
+        } else if (StoreNavigation.menu(screen.labels)) {
+            if (StoreNavigation.confirmsStore(screen.labels, run.targetMerchant,
+                    run.matchedCardTapped || run.storeConfirmed)) {
+                run.storeConfirmed = true;
+            } else {
+                run.leaveStore();
+            }
         }
 
         // Stage 4: Tap "去结算" after adding the target dish to cart.
@@ -1858,7 +1870,7 @@ public final class LiveOrderImport extends AccessibilityService {
         }
 
         // STAGE 2: Once inside the matching store, search for the exact target dish inside the store!
-        if (run.repriceStoreTapped && !run.inStoreDishSearched && !run.targetDish.isEmpty()
+        if (run.storeConfirmed && !run.inStoreDishSearched && !run.targetDish.isEmpty()
                 && tryInStoreDishSearch(run, screen)) {
             schedule(1_800);
             return;
@@ -1883,7 +1895,7 @@ public final class LiveOrderImport extends AccessibilityService {
                 collectSanitizedScreenLines(run, ocrLines);
 
                 // Check if OCR confirms we have arrived at the REAL checkout screen (e.g. WebView checkout with few accessibility nodes)!
-                if ((run.repriceCheckoutTapped || run.repriceAddTapped || run.repriceStoreTapped)
+                if ((run.repriceCheckoutTapped || run.repriceAddTapped || run.storeConfirmed)
                         && OrderPageRules.isCheckoutPreviewScreen(ocrLines)) {
                     if (run.mode == Mode.GO_TO_ORDER) {
                         finishGoToOrder(run, "已为你到达" + platformName + "最优惠下单页，请核对优惠后自行付款");
@@ -1895,9 +1907,36 @@ public final class LiveOrderImport extends AccessibilityService {
 
                 Rect wBounds = activeWindowBounds(screen.windowId);
                 Log.d(DIAGNOSTICS, "live-reprice ocr platform=" + platformName
-                        + " store=" + run.repriceStoreTapped + " dishSearch=" + run.inStoreDishSearched
+                        + " store=" + run.storeConfirmed + " dishSearch=" + run.inStoreDishSearched
                         + " add=" + run.repriceAddTapped + " chkTap=" + run.repriceCheckoutTapped
                         + " rows=" + frame.rows.size());
+
+                // A suggestion can look exactly like a store title. It only advances the store search.
+                List<String> page = new ArrayList<>(ocrLines);
+                page.addAll(screen.labels);
+                if (StoreNavigation.outsideStore(page)) run.leaveStore();
+                if (StoreNavigation.suggestions(page)) {
+                    if (run.suggestionTaps < 2 && wBounds.width() > 100) {
+                        for (ReceiptRows.Label row : frame.rows) {
+                            if (row.top < frame.height * .12 || row.top > frame.height * .65
+                                    || row.left > frame.width * .55 || !StoreNavigation.matches(run.targetMerchant, row.text)) continue;
+                            run.suggestionTaps++;
+                            tapFrameCenter(wBounds, frame, row);
+                            run.phaseSince = SystemClock.elapsedRealtime();
+                            break;
+                        }
+                    }
+                    schedule(1_800);
+                    return;
+                }
+                if (StoreNavigation.menu(page)) {
+                    if (!StoreNavigation.confirmsStore(page, run.targetMerchant, run.matchedCardTapped || run.storeConfirmed)) {
+                        run.leaveStore();
+                        schedule(1_500);
+                        return;
+                    }
+                    run.storeConfirmed = true;
+                }
 
                 // Stage 4 via OCR: tap "去结算" on bottom bar if visible!
                 if (run.repriceAddTapped && !run.repriceCheckoutTapped && wBounds.width() > 100) {
@@ -1926,17 +1965,12 @@ public final class LiveOrderImport extends AccessibilityService {
                     }
                 }
 
-                // Stage 1 via OCR:
-                // If 188906 「领取下单」 ALREADY landed directly inside the store page, mark repriceStoreTapped=true immediately!
-                if (!run.repriceStoreTapped && OrderPageRules.isStoreOrDishScreen(ocrLines)) {
-                    run.repriceStoreTapped = true;
-                    Log.d(DIAGNOSTICS, "live-reprice ocr confirmed already inside store (via 领取下单), proceeding to dish");
-                }
-                // Otherwise on search results, tap the matching 外卖 store card (skipping 到店/团购 and 搜索结果 banners)!
-                if (!run.repriceStoreTapped && !run.searchKeyword.isEmpty() && wBounds.width() > 100) {
+                // Clicking a result is only an attempt. Verify the next screen before searching for food.
+                if (!run.storeConfirmed && run.storeCardTaps < 3 && wBounds.width() > 100) {
                     ReceiptRows.Label chosenStore = findBestDeliveryStoreCard(frame, run.targetMerchant);
                     if (chosenStore != null) {
-                        run.repriceStoreTapped = true;
+                        run.matchedCardTapped = true;
+                        run.storeCardTaps++;
                         tapFrameCenter(wBounds, frame, chosenStore);
                         Log.d(DIAGNOSTICS, "live-reprice tapped matching delivery store " + chosenStore.text);
                         run.repriceStoreOcrAttempts = 0;
@@ -1948,10 +1982,9 @@ public final class LiveOrderImport extends AccessibilityService {
 
                 // Stage 2b via OCR (Taobao TMSActivity in-store search has zero accessibility nodes!):
                 // Detect in-store search screen ("想吃什么搜一搜" / "热门搜索" / "本店热销榜"), tap clipboard suggestion chip or hot tag, then tap "搜索"!
-                if (run.repriceStoreTapped && run.inStoreSearchTapped && !run.inStoreDishSearched
+                if (run.storeConfirmed && run.inStoreSearchTapped && !run.inStoreDishSearched
                         && !run.targetDish.isEmpty() && wBounds.width() > 100) {
-                    boolean onTaobaoInStoreSearch = ocrLines.stream().anyMatch(s ->
-                            s.contains("想吃什么搜一搜") || s.contains("热门搜索") || s.contains("本店热销榜"));
+                    boolean onTaobaoInStoreSearch = StoreNavigation.dishField(page, run.storeConfirmed, run.inStoreSearchTapped);
                     if (onTaobaoInStoreSearch) {
                         String dishQuery = cleanDishQuery(run.targetDish);
                         if (run.inStorePasteTapped) {
@@ -2007,9 +2040,9 @@ public final class LiveOrderImport extends AccessibilityService {
                 }
 
                 // Stage 3 fast path via OCR: if target dish is ALREADY visible inside the store (even before in-store search!), add it directly!
-                boolean allowDishMatch = run.repriceStoreTapped && !run.repriceAddTapped && wBounds.width() > 100
+                boolean allowDishMatch = run.storeConfirmed && !run.repriceAddTapped && wBounds.width() > 100
                         && (run.inStoreDishSearched || run.targetDish.isEmpty()
-                            || (!run.inStoreSearchTapped && OrderPageRules.isStoreOrDishScreen(ocrLines)));
+                            || (!run.inStoreSearchTapped && StoreNavigation.menu(page)));
                 if (allowDishMatch) {
                     ReceiptRows.Label dishRow = findBestDishRowInStore(frame, run.targetDish);
                     if (dishRow != null) {
@@ -2052,8 +2085,8 @@ public final class LiveOrderImport extends AccessibilityService {
                 }
 
                 // Stage 2 via OCR: inside store page, copy dish query to clipboard and tap top-bar magnifying glass icon!
-                if (run.repriceStoreTapped && !run.inStoreSearchTapped && !run.targetDish.isEmpty()
-                        && wBounds.width() > 100 && OrderPageRules.isStoreOrDishScreen(ocrLines)) {
+                if (run.storeConfirmed && !run.inStoreSearchTapped && !run.targetDish.isEmpty()
+                        && wBounds.width() > 100 && StoreNavigation.menu(page)) {
                     String dishQuery = cleanDishQuery(run.targetDish);
                     if (!dishQuery.isEmpty()) copyClipboard(this, "饭价簿搜菜", dishQuery);
                     run.inStoreSearchTapped = true;
@@ -2179,6 +2212,11 @@ public final class LiveOrderImport extends AccessibilityService {
             if (raw == null) continue;
             String cand = raw.replaceFirst("^(?:淘宝闪购|闪购|美团外卖|美团)\\s*", "").replaceAll("[\\s>›❯＞]+$", "").trim();
             if (cand.length() < 2 || cand.length() > 42 || cand.contains("¥") || cand.contains("￥")) continue;
+            if (isMerchant) {
+                cand = StoreNavigation.name(cand);
+                if (!StoreNavigation.matches(ocrText, cand)) continue;
+                if (!StoreNavigation.branch(ocrText).isEmpty() && StoreNavigation.branch(cand).isEmpty()) continue;
+            }
             double sim = isMerchant
                     ? LivePriceQuoteParser.merchantSimilarity(ocrText, cand)
                     : LivePriceQuoteParser.dishSimilarity(ocrText, cand);
@@ -2195,7 +2233,7 @@ public final class LiveOrderImport extends AccessibilityService {
     private static boolean screenMatchesMerchant(List<String> labels, String targetMerchant) {
         if (targetMerchant == null || targetMerchant.isEmpty() || labels == null) return false;
         for (String s : labels) {
-            if (LivePriceQuoteParser.merchantSimilarity(targetMerchant, s) >= 0.55) return true;
+            if (StoreNavigation.matches(targetMerchant, s)) return true;
         }
         return false;
     }
@@ -2208,8 +2246,8 @@ public final class LiveOrderImport extends AccessibilityService {
             if (r.top < frame.height * 0.16 || r.bottom > frame.height * 0.86) continue;
             String t = r.text;
             if (t.contains("搜索结果") || t.contains("仍然搜索") || t.contains("也喜欢") || t.contains("为您推荐")) continue;
+            if (!StoreNavigation.matches(targetMerchant, t)) continue;
             double sim = LivePriceQuoteParser.merchantSimilarity(targetMerchant, t);
-            if (sim < 0.50) continue;
             // Check right-side badge on same row: strongly prefer 外卖 over 到店 / 团购!
             boolean isDineIn = false;
             boolean isDelivery = false;
@@ -2254,12 +2292,12 @@ public final class LiveOrderImport extends AccessibilityService {
     }
 
     private boolean tryInStoreDishSearch(Session run, Screen screen) {
+        if (!run.storeConfirmed || StoreNavigation.outsideStore(screen.labels)) return false;
         AccessibilityNodeInfo editable = screen.firstEditable();
-        if (editable == null && run.inStoreSearchTapped) {
-            AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-            if (focused != null && focused.isEditable()) editable = focused;
-        }
-        if (editable != null) {
+        if (editable != null && run.inStoreSearchTapped) {
+            List<String> fieldLabels = new ArrayList<>(screen.labels);
+            if (editable.getHintText() != null) fieldLabels.add(editable.getHintText().toString());
+            if (!StoreNavigation.dishField(fieldLabels, run.storeConfirmed, run.inStoreSearchTapped)) return false;
             String dishQuery = cleanDishQuery(run.targetDish);
             Bundle args = new Bundle();
             args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, dishQuery);
@@ -2285,7 +2323,7 @@ public final class LiveOrderImport extends AccessibilityService {
                 return true;
             }
         }
-        if (!run.inStoreSearchTapped) {
+        if (!run.inStoreSearchTapped && StoreNavigation.menu(screen.labels)) {
             for (Label label : screen.nodes) {
                 if (label.bounds.top < screen.viewport.top + screen.viewport.height() / 4
                         && OrderPageRules.isStoreSearchTrigger(label.text)) {
@@ -2807,7 +2845,15 @@ public final class LiveOrderImport extends AccessibilityService {
         int lastSearchWindowId = -1, meituanOcrAttempts;
         boolean visualPending, meituanThumbAttempted, fromPipeline, cancelledByUser, systemDialogNoted;
         boolean prompted, storePrompted, targetSeen, amountsAttempted, amountsOpened;
-        boolean searchEntryTapped, searchSubmitted, promoClaimTapped, promoInPageSearchTapped, promoInPageStoreSearched, repriceCheckoutOcrDone, flashTabTapped, repriceStoreTapped;
+        boolean searchEntryTapped, searchSubmitted, promoClaimTapped, promoInPageSearchTapped, promoInPageStoreSearched, repriceCheckoutOcrDone, flashTabTapped;
+        boolean matchedCardTapped, storeConfirmed;
+        int storeCardTaps, suggestionTaps;
+
+        void leaveStore() {
+            storeConfirmed = matchedCardTapped = false;
+            inStoreSearchTapped = inStoreDishSearched = inStorePasteTapped = false;
+            repriceAddTapped = repriceSpecConfirmed = repriceCheckoutTapped = false;
+        }
         boolean inStoreSearchTapped, inStorePasteTapped, inStoreDishSearched, inspectCardScrolled, reachedMainHomeForPromo, taobaoSearchBarFocused;
         boolean repriceAddTapped, repriceSpecConfirmed, repriceCheckoutTapped, repriceCheckoutCardScrolled;
 

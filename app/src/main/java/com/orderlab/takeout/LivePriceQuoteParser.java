@@ -569,20 +569,12 @@ public final class LivePriceQuoteParser {
     }
 
     public static String searchKeywordForMerchant(String merchant) {
-        String cleaned = normalize(merchant)
-                .replaceFirst("^(?:淘宝闪购|闪购|美团外卖|美团|购)(?=[\\p{IsHan}\\s])\\s*", "")
-                .replaceAll("[（(][^）)]{1,18}[)）]$", "")
-                .trim();
-        int dot = cleaned.indexOf('·');
-        if (dot >= 2) cleaned = cleaned.substring(0, dot).trim();
-        int bullet = cleaned.indexOf('•');
-        if (bullet >= 2) cleaned = cleaned.substring(0, bullet).trim();
-        return cleaned.isEmpty() ? normalize(merchant) : cleaned;
+        return StoreNavigation.keyword(merchant);
     }
 
     private static String cleanMerchant(String text) {
-        return normalize(text)
-                .replaceAll("[（(][^）)]{1,16}[)）]", "")
+        return StoreNavigation.name(text)
+                .replaceAll("[（(][^）)]{1,24}[)）]", "")
                 .replaceAll("[·•\\-—_\\s()（）【】\\[\\]<>›❯＞]+", "")
                 .toLowerCase(Locale.ROOT);
     }

@@ -282,12 +282,17 @@ final class ReceiptRows {
         String merchant = "";
         int searchBottom = dishLabel != null ? dishLabel.top : Integer.MAX_VALUE;
         int searchTop = dishLabel != null ? Math.max(0, dishLabel.top - (int) (viewportWidth * .65)) : 0;
+        int best = -1;
         for (Label candidate : labels) {
             if (candidate.bottom > searchBottom || candidate.top < searchTop) continue;
-            if (candidate.left > viewportWidth * .45 || candidate.right > viewportWidth * .95) continue;
-            String m = cleanMerchantCandidate(candidate.text);
-            if (!m.isEmpty()) {
-                merchant = m; // prefer closest header directly above the dish
+            if (candidate.left > viewportWidth * .45) continue;
+            String m = headerName(candidate, labels, viewportWidth);
+            if (m.isEmpty()) continue;
+            int score = StoreNavigation.branch(m).isEmpty() ? 0 : 4;
+            if (candidate.text.matches("^(淘宝闪购|闪购|美团外卖|购).*")) score += 2;
+            if (score >= best) {
+                best = score;
+                merchant = m;
             }
         }
         return new CheckoutSnapshot(merchant, dishName);
@@ -332,7 +337,7 @@ final class ReceiptRows {
             for (Label label : labels) {
                 if (label.bottom > firstDishTop || label.top < firstDishTop - viewportWidth * .65) continue;
                 if (label.left > viewportWidth * .45 || label.right > viewportWidth * .94) continue;
-                String candidate = cleanMerchantCandidate(label.text);
+                String candidate = headerName(label, labels, viewportWidth);
                 if (!candidate.isEmpty()) merchants.add(candidate);
             }
             if (merchants.size() == 1) result.add("商家名称：" + merchants.iterator().next());
@@ -362,13 +367,27 @@ final class ReceiptRows {
         return "";
     }
 
+    private static String headerName(Label label, List<Label> labels, int width) {
+        String text = label.text;
+        // A platform badge and the name can be separate OCR boxes on the same row.
+        boolean badge = text.matches("^(?:淘宝闪购|闪购|美团外卖|美团|购).+");
+        for (Label peer : labels) {
+            if (peer == label || !sameRow(label, peer)) continue;
+            if (peer.right <= label.left && label.left - peer.right < width * .09
+                    && peer.text.matches("淘宝闪购|闪购|美团外卖|美团|购")) badge = true;
+            if (peer.left >= label.right && peer.left - label.right < width * .09
+                    && peer.text.matches("[（(][^()（）]{1,22}店[)）]")) text += peer.text;
+        }
+        return cleanMerchantCandidate(text + (badge ? "›" : ""));
+    }
+
     private static String cleanMerchantCandidate(String raw) {
-        String text = clean(raw).replaceFirst("^(?:淘宝闪购|闪购|美团外卖|美团|购)(?=[\\p{IsHan}\\s])\\s*", "").trim();
+        boolean arrow = clean(raw).matches(".*[>›❯＞→»]$");
+        String text = StoreNavigation.name(clean(raw));
         if (text.length() < 2 || text.length() > 42) return "";
         if (PRIVATE.matcher(text).find() || NON_MERCHANT.matcher(text).find() || OPTION.matcher(text).find()) return "";
         if (text.matches(".*[¥￥×].*") || text.matches("[0-9\\s:：.,xX*_-]+")) return "";
-        boolean hasChevron = text.matches(".*[>›❯＞]$");
-        if (!hasChevron && !MERCHANT_HEADER_SUFFIX.matcher(text).find()) return "";
+        if (!arrow && !MERCHANT_HEADER_SUFFIX.matcher(text).find()) return "";
         String stripped = text.replaceAll("[\\s>›❯＞]+$", "").trim();
         if (stripped.length() < 2 || stripped.length() > 40 || NON_MERCHANT.matcher(stripped).find()) return "";
         return stripped;

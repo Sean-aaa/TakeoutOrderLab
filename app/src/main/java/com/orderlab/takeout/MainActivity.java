@@ -756,8 +756,9 @@ public final class MainActivity extends Activity {
 
         if ("checkout_compare".equals(result.resultKind)) {
             activeMode = MODE_CURRENT_CHECKOUT;
+            // A failed scan must not show the previous store as the current checkout.
+            appState.lastCheckout = result.checkoutBaseline;
             if (result.checkoutBaseline != null) {
-                appState.lastCheckout = result.checkoutBaseline;
                 LocalOrderStore.recordCompareHistory(appState, result.checkoutBaseline);
             }
         }

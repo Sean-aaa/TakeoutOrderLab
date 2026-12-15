@@ -90,7 +90,8 @@ public final class LiveOrderText {
     }
 
     private static void addMerchantDedup(Set<String> merchants, String candidate) {
-        if (candidate == null || candidate.isEmpty()) return;
+        candidate = StoreNavigation.name(candidate);
+        if (candidate.isEmpty()) return;
         for (String existing : new ArrayList<>(merchants)) {
             if (LivePriceQuoteParser.merchantSimilarity(existing, candidate) >= 0.78) {
                 if (candidate.length() > existing.length() && candidate.contains("店")) {

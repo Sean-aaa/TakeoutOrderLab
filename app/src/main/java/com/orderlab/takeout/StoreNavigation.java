@@ -53,6 +53,106 @@ final class StoreNavigation {
                 && !a.contains(b) && !b.contains(a);
     }
 
+    // Compare brands only while choosing Meituan delivery cards. Keep strict branch checks elsewhere.
+    private static String brand(String raw) {
+        return keyword(raw).replaceAll("\\s+", "").replaceFirst("^(...+?)(?:意式餐厅|西餐厅)$", "$1");
+    }
+
+    static String cardName(String raw) {
+        return name(raw.replaceFirst("\\s*(外卖|闪购|到店|团购)$", ""));
+    }
+
+    static ReceiptRows.Label deliveryCard(List<ReceiptRows.Label> rows, int width, int height,
+                                          String target, boolean meituan) {
+        String wanted = brand(target);
+        if (wanted.isEmpty() || width <= 0 || height <= 0) return null;
+        ReceiptRows.Label best = null;
+        int rank = 0;
+        for (ReceiptRows.Label r : rows) {
+            String text = r.text.trim();
+            if (r.top < height * .16 || r.bottom > height * .86 || r.left > width * .62
+                    || text.matches(".*(搜索结果|仍然搜索|也喜欢|为您推荐|大家还在搜|月售|起送|[¥￥]).*")
+                    || text.endsWith("到店") || text.endsWith("团购")) continue;
+            String candidate = cardName(text);
+            boolean same = wanted.equalsIgnoreCase(brand(candidate));
+            if (meituan ? !same : !matches(target, candidate)) continue;
+            boolean delivery = text.endsWith("外卖") || text.endsWith("闪购");
+            boolean dineIn = false;
+            for (ReceiptRows.Label peer : rows) {
+                if (peer == r || peer.left < width * .70
+                        || Math.abs((peer.top + peer.bottom) - (r.top + r.bottom)) > width * .075) continue;
+                String badge = peer.text.replaceAll("\\s+", "");
+                dineIn |= badge.matches("到店|团购|堂食");
+                delivery |= badge.matches("外卖|闪购|配送");
+            }
+            if (dineIn) continue;
+            if (meituan && !delivery) {
+                // Small badges are sometimes lost by OCR. The fee line also identifies delivery.
+                for (ReceiptRows.Label peer : rows) {
+                    if (peer.top >= r.top && peer.top < r.bottom + width * .075
+                            && peer.text.matches(".*(起送|免配送费|配送[¥￥]).*")) delivery = true;
+                }
+            }
+            if (meituan && !delivery) continue;
+            int priority = (same ? 4 : 0) + (delivery ? 2 : 0) + 1;
+            if (priority > rank || (priority == rank && r.top < best.top)) {
+                best = r;
+                rank = priority;
+            }
+        }
+        return best;
+    }
+
+    // Unqualified names are meaningful only in the shop header, above the menu tabs.
+    static boolean wrongHeader(List<ReceiptRows.Label> rows, int h, String selected) {
+        if (h <= 0) return false;
+        int tabs = (int) (h * .30);
+        for (ReceiptRows.Label row : rows) {
+            if (row.text.matches("^(点菜|点餐|菜单|点单|商品)$")) tabs = Math.min(tabs, row.top);
+        }
+        for (ReceiptRows.Label row : rows) {
+            if (row.top < h * .055 || row.bottom > tabs || row.bottom - row.top < h * .014) continue;
+            String title = name(row.text);
+            if (!title.matches(".{2,24}(餐厅|饭店|饭馆|烧烤|小吃|面馆|火锅|奶茶|咖啡|汉堡|炸鸡|烤肉|披萨|甜品|厨房|大排档)")) continue;
+            if (brand(selected).equalsIgnoreCase(brand(title)) || matches(selected, title)) return false;
+            return true;
+        }
+        return false;
+    }
+
+    static boolean conflictingTitle(List<String> lines, String selected) {
+        for (String line : lines) {
+            if (line == null || line.contains("刚刚搜过") || line.contains("为你找到")) continue;
+            String title = name(line);
+            if (branch(title).isEmpty() || keyword(title).isEmpty()) continue;
+            if (!brand(title).equalsIgnoreCase(brand(selected)) && !matches(selected, title)) return true;
+            String a = branch(selected).replaceAll("\\s+", ""), b = branch(title).replaceAll("\\s+", "");
+            if (!a.isEmpty() && !a.equals(b)) return true;
+        }
+        return false;
+    }
+
+    static boolean checkoutAllowed(List<String> lines, boolean confirmed, boolean added,
+                                   boolean taobaoQuote, int attempts, long elapsed) {
+        if (!confirmed || attempts >= 2 || (attempts > 0 && elapsed < 2800)
+                || outsideStore(lines) || OrderPageRules.isCheckoutPreviewScreen(lines)) return false;
+        for (String line : lines) {
+            if (line != null && line.matches(".*(确认订单|提交订单|去支付|立即支付|确认付款|确认下单|去付款).*")) return false;
+        }
+        return added || (taobaoQuote && menu(lines));
+    }
+
+    static boolean dishPresent(List<String> lines, String dish) {
+        if (dish == null || dish.isBlank()) return false;
+        for (String line : lines) {
+            if (line == null || line.matches(".*(饭价簿|支付|优惠|配送|到手价).*")) continue;
+            String item = line.replaceFirst("[¥￥].*$", "").replaceFirst("[×xX*]\\s*\\d+$", "").trim();
+            if (item.length() >= 2 && item.length() >= dish.length() * .5
+                    && LivePriceQuoteParser.dishSimilarity(dish, item) >= .72) return true;
+        }
+        return false;
+    }
+
     static boolean suggestions(List<String> lines) {
         if (lines == null) return false;
         for (String line : lines) {
@@ -89,11 +189,12 @@ final class StoreNavigation {
 
     static boolean confirmsStore(List<String> lines, String target, boolean tappedCard) {
         if (!menu(lines) || keyword(target).isEmpty()) return false;
+        if (conflictingTitle(lines, target)) return false;
         boolean matched = false;
         for (String s : lines) {
             if (s == null || s.contains("刚刚搜过") || s.contains("为你找到")) continue;
-            if (matches(target, s)) matched = true;
-            else if (!branch(s).isEmpty()) return false;
+            if (matches(target, s) || (!branch(s).isEmpty()
+                    && brand(target).equalsIgnoreCase(brand(s)))) matched = true;
         }
         // Some WebViews hide the title after scrolling. Only trust a prior matched card with a real menu.
         return matched || tappedCard;

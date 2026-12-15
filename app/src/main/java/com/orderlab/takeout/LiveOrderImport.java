@@ -805,6 +805,16 @@ public final class LiveOrderImport extends AccessibilityService {
     }
 
     private boolean isList(Session run, Screen screen) {
+        if (TAOBAO.equals(run.packageName) && run.flashOrderTaps > 0
+                && TaobaoOrderNavigation.orderPage(screen.labels)
+                && !screen.labels.contains("确认收货") && !screen.labels.contains("已发货")
+                && screen.labels.stream().noneMatch(t -> t.contains("闪购") && t.contains("未选中"))
+                && screen.labels.stream().anyMatch(TaobaoOrderNavigation::flash)
+                && screen.labels.stream().anyMatch(OrderPageRules::isTaobaoRowStatus)
+                && screen.labels.stream().anyMatch(t -> t.contains("¥") || t.contains("￥"))) {
+            run.listWindow = screen.windowId;
+            return true;
+        }
         if (OrderPageRules.isList(run.platform, screen.labels, run.windowClass)) {
             run.listWindow = screen.windowId;
             return true;
@@ -839,6 +849,7 @@ public final class LiveOrderImport extends AccessibilityService {
             return;
         }
         if (!isList(run, screen)) {
+            if (TAOBAO.equals(run.packageName) && navigateTaobaoOrders(run, screen, now)) return;
             if (run.triedAnchors.isEmpty() && (isDetail(run, screen) || OrderPageRules.isCheckoutPreviewScreen(screen.labels))
                     && run.backToHomeAttempts++ < 3) {
                 run.windowClass = "";
@@ -872,7 +883,8 @@ public final class LiveOrderImport extends AccessibilityService {
             boolean hasAnyHomeOrOrderCue = onMeituanHome
                     || screen.labels.contains("我的") || screen.labels.contains("我的淘宝")
                     || screen.labels.contains("全部订单") || screen.labels.contains("我的订单")
-                    || screen.labels.contains("查看全部订单") || screen.labels.contains("推荐");
+                    || screen.labels.contains("查看全部订单") || screen.labels.contains("推荐")
+                    || (TAOBAO.equals(run.packageName) && TaobaoOrderNavigation.orderPage(screen.labels));
             if (run.triedAnchors.isEmpty() && !hasAnyHomeOrOrderCue && run.backToHomeAttempts++ < 10) {
                 run.windowClass = "";
                 performGlobalAction(GLOBAL_ACTION_BACK);
@@ -882,7 +894,7 @@ public final class LiveOrderImport extends AccessibilityService {
             }
             if (!run.prompted) {
                 run.prompted = true;
-                message(run.platform.equals("meituan") ? "请打开美团「我的 → 全部订单」" : "请打开淘宝闪购里的「全部订单」");
+                message(run.platform.equals("meituan") ? "请打开美团「我的 → 全部订单」" : "请打开「我的淘宝 → 待收货 → 闪购」");
             }
             long waitLimit = run.fromPipeline ? 20_000L : 90_000L;
             if (now - run.phaseSince > waitLimit) finish("未在目标平台识别到外卖订单列表", true);
@@ -943,14 +955,63 @@ public final class LiveOrderImport extends AccessibilityService {
         enter(run, Phase.PAGE, now, 1_250);
     }
 
+    private boolean navigateTaobaoOrders(Session run, Screen screen, long now) {
+        if (run.visualPending) { schedule(CHECK_INTERVAL); return true; }
+        boolean orders = TaobaoOrderNavigation.orderPage(screen.labels);
+        boolean profile = TaobaoOrderNavigation.profile(screen.labels);
+        if (orders && screen.labels.stream().anyMatch(TaobaoOrderNavigation::selected)) return false;
+        if (now - run.phaseSince > 18_000 || !run.triedAnchors.isEmpty()) return false;
+        if (now - run.orderTapAt < 1650) { schedule(450); return true; }
+        List<ReceiptRows.Label> rows = screen.positioned();
+        ReceiptRows.Label entry = TaobaoOrderNavigation.next(rows, screen.labels,
+                screen.viewport.width(), screen.viewport.height(), run.flashOrderTaps > 0);
+        if (entry != null && canOpenOrderTab(run, orders)) {
+            Label node = screen.nodes.get(rows.indexOf(entry));
+            if (screen.containsNavTarget(node) && tap(node)) {
+                recordOrderTab(run, orders);
+                return true;
+            }
+        }
+        // Some versions expose only a grouped WebView. Never use the badge on an order card.
+        if (!run.allowImageReading || run.orderScans >= 4 || (!profile && !orders
+                && screen.labels.size() > 12 && !screen.labels.contains("我的订单"))) return false;
+        run.orderScans++;
+        run.visualPending = true;
+        OrderWindowOcr.capture(this, screen.windowId, visualWorker, frame -> {
+            if (session != run) return;
+            run.visualPending = false;
+            List<String> lines = new ArrayList<>(screen.labels);
+            for (ReceiptRows.Label row : frame.rows) lines.add(row.text);
+            boolean onOrders = TaobaoOrderNavigation.orderPage(lines);
+            ReceiptRows.Label target = TaobaoOrderNavigation.next(frame.rows, lines, frame.width, frame.height,
+                    run.flashOrderTaps > 0);
+            Rect bounds = activeWindowBounds(screen.windowId);
+            if (target != null && canOpenOrderTab(run, onOrders) && !bounds.isEmpty()
+                    && tapFrameCenter(bounds, frame, target)) recordOrderTab(run, onOrders);
+            else schedule(600);
+        }, ignored -> {
+            if (session == run) { run.visualPending = false; schedule(600); }
+        });
+        return true;
+    }
+
+    private static boolean canOpenOrderTab(Session run, boolean orders) {
+        return orders ? run.flashOrderTaps < 2 : run.receivingTaps < 2 && run.flashOrderTaps == 0;
+    }
+
+    private void recordOrderTab(Session run, boolean orders) {
+        if (orders) run.flashOrderTaps++;
+        else run.receivingTaps++;
+        run.orderScans = 0;
+        run.orderTapAt = SystemClock.elapsedRealtime();
+        schedule(1_800);
+    }
+
     private String[] taobaoEntries(Screen screen) {
-        if (screen.labels.contains("全部订单") && !screen.labels.contains("我的淘宝")) {
-            return new String[]{"闪购未选中", "淘宝闪购未选中", "闪购"};
-        }
-        if (screen.labels.contains("首页") && screen.labels.contains("我的淘宝")) {
-            return new String[]{"查看全部订单", "全部订单", "我的订单", "我的淘宝"};
-        }
-        return new String[]{"查看全部订单", "全部订单", "我的订单", "订单", "我的淘宝"};
+        if (TaobaoOrderNavigation.orderPage(screen.labels) || screen.labels.contains("全部订单")
+                && !screen.labels.contains("我的淘宝")) return new String[0];
+        if (TaobaoOrderNavigation.profile(screen.labels)) return new String[]{"查看全部订单", "全部订单", "我的订单"};
+        return new String[]{"我的淘宝", "查看全部订单", "全部订单", "我的订单", "订单"};
     }
 
     private void waitForDetail(Session run, Screen screen, long now) {
@@ -1839,6 +1900,7 @@ public final class LiveOrderImport extends AccessibilityService {
             return;
         }
 
+        if (skipWrongMenu(run, screen.labels, screen.positioned(), screen.viewport.height())) return;
         if (StoreNavigation.outsideStore(screen.labels)) {
             run.leaveStore();
         } else if (StoreNavigation.menu(screen.labels)) {
@@ -1850,34 +1912,47 @@ public final class LiveOrderImport extends AccessibilityService {
             }
         }
 
-        // Stage 4: Tap "去结算" after adding the target dish to cart.
-        if (run.repriceAddTapped && !run.repriceCheckoutTapped) {
+        // Preview a verified Taobao cart before adding anything. Retry only a visible checkout button.
+        if (run.repriceCheckoutTapped && now - run.checkoutTapAt > 9_000) {
+            finish("无法确认结算页，跳过本次比价", true);
+            return;
+        }
+        if (MEITUAN.equals(run.packageName) && !run.storeConfirmed && !run.matchedCardTapped
+                && run.storeCardTaps < 3 && !StoreNavigation.suggestions(screen.labels)
+                && !StoreNavigation.menu(screen.labels)) {
+            List<ReceiptRows.Label> rows = screen.positioned();
+            ReceiptRows.Label first = StoreNavigation.deliveryCard(rows, screen.viewport.width(),
+                    screen.viewport.height(), run.targetMerchant, true);
+            if (first != null && tap(screen.nodes.get(rows.indexOf(first)))) {
+                recordCard(run, first.text);
+                return;
+            }
+        }
+        if (canPreview(run, screen.labels)) {
             // Confirm spec modal first if visible (e.g. "选好了" / "加入购物车")
-            if (!run.repriceSpecConfirmed && tryConfirmSpecModal(run, screen)) {
+            if (run.repriceAddTapped && !run.repriceSpecConfirmed && tryConfirmSpecModal(run, screen)) {
                 schedule(1_300);
                 return;
             }
             for (Label label : screen.nodes) {
-                if (screen.containsNavTarget(label) && OrderPageRules.isSafeCheckoutBarTrigger(label.text)) {
-                    run.repriceCheckoutTapped = true;
-                    run.phaseSince = SystemClock.elapsedRealtime();
-                    Log.d(DIAGNOSTICS, "live-reprice tapped checkout bar text=" + label.text);
-                    tapSafe(label);
-                    schedule(2_200);
+                if (screen.containsNavTarget(label) && label.bounds.centerY() > screen.viewport.top + screen.viewport.height() * .82
+                        && OrderPageRules.isSafeCheckoutBarTrigger(label.text)
+                        && (run.checkoutAttempts == 0 ? tapSafe(label) : tap(label))) {
+                    recordCheckoutTap(run);
                     return;
                 }
             }
         }
 
         // STAGE 2: Once inside the matching store, search for the exact target dish inside the store!
-        if (run.storeConfirmed && !run.inStoreDishSearched && !run.targetDish.isEmpty()
+        if (!run.repriceCheckoutTapped && run.storeConfirmed && !run.inStoreDishSearched && !run.targetDish.isEmpty()
                 && tryInStoreDishSearch(run, screen)) {
             schedule(1_800);
             return;
         }
 
         // STAGE 3 (Accessibility fast path): If we searched the dish and a safe spec-confirm or add button is visible
-        if (run.inStoreDishSearched && !run.repriceSpecConfirmed && tryConfirmSpecModal(run, screen)) {
+        if (!run.repriceCheckoutTapped && run.inStoreDishSearched && !run.repriceSpecConfirmed && tryConfirmSpecModal(run, screen)) {
             schedule(1_300);
             return;
         }
@@ -1929,6 +2004,7 @@ public final class LiveOrderImport extends AccessibilityService {
                     schedule(1_800);
                     return;
                 }
+                if (skipWrongMenu(run, page, frame.rows, frame.height)) return;
                 if (StoreNavigation.menu(page)) {
                     if (!StoreNavigation.confirmsStore(page, run.targetMerchant, run.matchedCardTapped || run.storeConfirmed)) {
                         run.leaveStore();
@@ -1939,9 +2015,9 @@ public final class LiveOrderImport extends AccessibilityService {
                 }
 
                 // Stage 4 via OCR: tap "去结算" on bottom bar if visible!
-                if (run.repriceAddTapped && !run.repriceCheckoutTapped && wBounds.width() > 100) {
+                if (canPreview(run, page) && wBounds.width() > 100) {
                     // First check spec modal button via OCR ("选好了" / "加入购物车")
-                    if (!run.repriceSpecConfirmed) {
+                    if (run.repriceAddTapped && !run.repriceSpecConfirmed) {
                         for (ReceiptRows.Label r : frame.rows) {
                             if (r.top > frame.height * 0.45 && OrderPageRules.isSafeSpecConfirmAction(r.text)) {
                                 run.repriceSpecConfirmed = true;
@@ -1954,28 +2030,25 @@ public final class LiveOrderImport extends AccessibilityService {
                         }
                     }
                     for (ReceiptRows.Label r : frame.rows) {
-                        if (r.top > frame.height * 0.82 && OrderPageRules.isSafeCheckoutBarTrigger(r.text)) {
-                            run.repriceCheckoutTapped = true;
-                            tapFrameCenter(wBounds, frame, r);
-                            Log.d(DIAGNOSTICS, "live-reprice ocr tapped 去结算");
-                            run.phaseSince = SystemClock.elapsedRealtime();
-                            schedule(2_300);
+                        if (r.top > frame.height * 0.82 && OrderPageRules.isSafeCheckoutBarTrigger(r.text)
+                                && tapFrameCenter(wBounds, frame, r)) {
+                            recordCheckoutTap(run);
                             return;
                         }
                     }
                 }
+                if (run.repriceCheckoutTapped) {
+                    schedule(1_000);
+                    return;
+                }
 
                 // Clicking a result is only an attempt. Verify the next screen before searching for food.
                 if (!run.storeConfirmed && run.storeCardTaps < 3 && wBounds.width() > 100) {
-                    ReceiptRows.Label chosenStore = findBestDeliveryStoreCard(frame, run.targetMerchant);
-                    if (chosenStore != null) {
-                        run.matchedCardTapped = true;
-                        run.storeCardTaps++;
-                        tapFrameCenter(wBounds, frame, chosenStore);
-                        Log.d(DIAGNOSTICS, "live-reprice tapped matching delivery store " + chosenStore.text);
-                        run.repriceStoreOcrAttempts = 0;
-                        run.phaseSince = SystemClock.elapsedRealtime();
-                        schedule(2_800);
+                    boolean meituan = MEITUAN.equals(run.packageName);
+                    ReceiptRows.Label chosenStore = StoreNavigation.deliveryCard(frame.rows, frame.width,
+                            frame.height, run.targetMerchant, meituan);
+                    if (chosenStore != null && tapFrameCenter(wBounds, frame, chosenStore)) {
+                        recordCard(run, chosenStore.text);
                         return;
                     }
                 }
@@ -2093,22 +2166,65 @@ public final class LiveOrderImport extends AccessibilityService {
         message(toastMsg);
     }
 
-    private void rejectMixedCart(Session run) {
+    private void recordCard(Session run, String text) {
+        // Keep the source order unchanged. Use the selected branch for this platform only.
+        if (MEITUAN.equals(run.packageName)) run.targetMerchant = StoreNavigation.cardName(text);
+        run.matchedCardTapped = true;
+        run.storeCardTaps++;
+        run.checkoutAttempts = 0;
+        run.repriceStoreOcrAttempts = 0;
+        run.phaseSince = SystemClock.elapsedRealtime();
+        schedule(2_800);
+    }
+
+    private boolean skipWrongMenu(Session run, List<String> lines, List<ReceiptRows.Label> rows, int height) {
+        if (!run.matchedCardTapped || !StoreNavigation.menu(lines)) return false;
+        if (!StoreNavigation.conflictingTitle(lines, run.targetMerchant)
+                && !StoreNavigation.wrongHeader(rows, height, run.targetMerchant)) return false;
+        skipQuote(run, "店名与搜索结果不符，已退出并跳过该店");
+        return true;
+    }
+
+    private void skipQuote(Session run, String reason) {
         run.bestQuote = null;
-        message("购物车含多份商品，跳过本次单份核价");
         performGlobalAction(GLOBAL_ACTION_BACK);
-        finishReprice(run, "购物车含多份商品，未将整单金额用于单份比价", true);
+        message(reason);
+        finish(reason, true);
+    }
+
+    private boolean canPreview(Session run, List<String> lines) {
+        return StoreNavigation.checkoutAllowed(lines, run.storeConfirmed, run.repriceAddTapped,
+                run.mode == Mode.REPRICE_QUOTE && TAOBAO.equals(run.packageName),
+                run.checkoutAttempts, SystemClock.elapsedRealtime() - run.checkoutTapAt);
+    }
+
+    private void recordCheckoutTap(Session run) {
+        run.existingCart = !run.repriceAddTapped;
+        run.repriceCheckoutTapped = true;
+        run.checkoutAttempts++;
+        run.checkoutTapAt = run.phaseSince = SystemClock.elapsedRealtime();
+        run.repriceStoreOcrAttempts = 0;
+        schedule(2_300);
+    }
+
+    private boolean validateCart(Session run, List<String> lines, boolean mixed,
+                                 LivePriceQuoteParser.PlatformQuote quote) {
+        if (!mixed && (!run.existingCart || StoreNavigation.dishPresent(lines, run.targetDish))) return true;
+        String total = quote != null && quote.kind == LivePriceQuoteParser.QuoteKind.CHECKOUT_FINAL
+                && quote.finalTotalFen != null
+                ? String.format(java.util.Locale.ROOT, "整单 ¥%.2f，", quote.finalTotalFen / 100.0) : "";
+        skipQuote(run, total + (mixed ? "含多份商品" : "未找到目标菜品") + "，跳过单份比价");
+        return false;
     }
 
     private void captureRepriceCheckoutScreen(Session run, Screen screen, String platformName) {
-        if (StoreNavigation.multiplePortions(screen.labels)) {
-            rejectMixedCart(run);
-            return;
-        }
+        boolean mixed = StoreNavigation.multiplePortions(screen.labels)
+                || ReceiptRows.hasMultiplePricedItems(screen.positioned(), screen.viewport.width());
         if (!run.allowImageReading) {
             LivePriceQuoteParser.PlatformQuote parsed = LivePriceQuoteParser.parseScreen(
                     platformName, run.targetMerchant, run.targetDish, screen.labels, screen.receiptFields(),
                     run.claimedPromoCodes, "", System.currentTimeMillis());
+            if (!validateCart(run, screen.labels, mixed, parsed)) return;
             if (parsed != null && parsed.kind == LivePriceQuoteParser.QuoteKind.CHECKOUT_FINAL) {
                 run.bestQuote = parsed;
             }
@@ -2135,11 +2251,9 @@ public final class LiveOrderImport extends AccessibilityService {
 
     private void handleRepriceCheckoutOcrFrame(Session run, Screen screen, OrderWindowOcr.Frame frame,
                                                List<String> ocrLines, String platformName) {
-        if (StoreNavigation.multiplePortions(ocrLines) || StoreNavigation.multiplePortions(screen.labels)
-                || ReceiptRows.hasMultiplePricedItems(frame.rows, frame.width)) {
-            rejectMixedCart(run);
-            return;
-        }
+        boolean mixed = StoreNavigation.multiplePortions(ocrLines) || StoreNavigation.multiplePortions(screen.labels)
+                || ReceiptRows.hasMultiplePricedItems(frame.rows, frame.width)
+                || ReceiptRows.hasMultiplePricedItems(screen.positioned(), screen.viewport.width());
         for (Map.Entry<String, String> entry : frame.dishImages.entrySet()) {
             run.orderDishImages.putIfAbsent(entry.getKey(), entry.getValue());
         }
@@ -2153,6 +2267,7 @@ public final class LiveOrderImport extends AccessibilityService {
                 new ArrayList<>(run.checkoutMergedLines),
                 new ArrayList<>(run.checkoutMergedFields),
                 run.claimedPromoCodes, img, System.currentTimeMillis());
+        if (!validateCart(run, new ArrayList<>(run.checkoutMergedLines), mixed, ocrQuote)) return;
         Log.d(DIAGNOSTICS, "live-reprice REAL-CHECKOUT platform=" + platformName
                 + " scrolled=" + run.repriceCheckoutCardScrolled
                 + " total=" + (ocrQuote == null ? "null" : ocrQuote.finalTotalFen)
@@ -2227,34 +2342,7 @@ public final class LiveOrderImport extends AccessibilityService {
         return false;
     }
 
-    private static ReceiptRows.Label findBestDeliveryStoreCard(OrderWindowOcr.Frame frame, String targetMerchant) {
-        if (targetMerchant == null || targetMerchant.isEmpty()) return null;
-        ReceiptRows.Label best = null;
-        double bestScore = 0.0;
-        for (ReceiptRows.Label r : frame.rows) {
-            if (r.top < frame.height * 0.16 || r.bottom > frame.height * 0.86) continue;
-            String t = r.text;
-            if (t.contains("搜索结果") || t.contains("仍然搜索") || t.contains("也喜欢") || t.contains("为您推荐")) continue;
-            if (!StoreNavigation.matches(targetMerchant, t)) continue;
-            double sim = LivePriceQuoteParser.merchantSimilarity(targetMerchant, t);
-            // Check right-side badge on same row: strongly prefer 外卖 over 到店 / 团购!
-            boolean isDineIn = false;
-            boolean isDelivery = false;
-            for (ReceiptRows.Label peer : frame.rows) {
-                if (Math.abs(peer.top - r.top) <= 45 && peer.left > frame.width * 0.72) {
-                    if (peer.text.contains("到店") || peer.text.contains("团购")) isDineIn = true;
-                    if (peer.text.contains("外卖") || peer.text.contains("闪购") || peer.text.contains("配送")) isDelivery = true;
-                }
-            }
-            if (isDineIn && !isDelivery) continue;
-            double score = sim + (isDelivery ? 0.20 : 0.0) + (t.contains("店") ? 0.08 : 0.0);
-            if (score > bestScore) {
-                bestScore = score;
-                best = r;
-            }
-        }
-        return best;
-    }
+
 
     private static ReceiptRows.Label findBestDishRowInStore(OrderWindowOcr.Frame frame, String targetDish) {
         ReceiptRows.Label best = null;
@@ -2272,12 +2360,12 @@ public final class LiveOrderImport extends AccessibilityService {
         return best;
     }
 
-    private void tapFrameCenter(Rect wBounds, OrderWindowOcr.Frame frame, ReceiptRows.Label r) {
+    private boolean tapFrameCenter(Rect wBounds, OrderWindowOcr.Frame frame, ReceiptRows.Label r) {
         float tx = wBounds.left + ((r.left + r.right) / 2f) * wBounds.width() / frame.width;
         float ty = wBounds.top + ((r.top + r.bottom) / 2f) * wBounds.height() / frame.height;
         Path p = new Path();
         p.moveTo(tx, ty);
-        dispatch(p, 70);
+        return dispatch(p, 70);
     }
 
     private boolean tryInStoreDishSearch(Session run, Screen screen) {
@@ -2845,6 +2933,9 @@ public final class LiveOrderImport extends AccessibilityService {
         boolean searchEntryTapped, searchSubmitted, promoClaimTapped, promoInPageSearchTapped, promoInPageStoreSearched, repriceCheckoutOcrDone, flashTabTapped;
         boolean matchedCardTapped, storeConfirmed;
         int storeCardTaps, suggestionTaps, dishInputAttempts;
+        int checkoutAttempts, orderScans, receivingTaps, flashOrderTaps;
+        long checkoutTapAt, orderTapAt;
+        boolean existingCart;
         boolean dishFieldSeen, pastePrompted;
 
         void leaveStore() {
@@ -2852,6 +2943,8 @@ public final class LiveOrderImport extends AccessibilityService {
             inStoreSearchTapped = inStoreDishSearched = dishFieldSeen = pastePrompted = false;
             dishInputAttempts = 0;
             repriceAddTapped = repriceSpecConfirmed = repriceCheckoutTapped = false;
+            existingCart = false;
+            checkoutAttempts = 0;
         }
         boolean inStoreSearchTapped, inStoreDishSearched, inspectCardScrolled, reachedMainHomeForPromo, taobaoSearchBarFocused;
         boolean repriceAddTapped, repriceSpecConfirmed, repriceCheckoutTapped, repriceCheckoutCardScrolled;
@@ -2889,7 +2982,11 @@ public final class LiveOrderImport extends AccessibilityService {
             root.getBoundsInScreen(viewport);
             read(root, 0);
             nodes.sort(Comparator.comparingInt((Label label) -> label.bounds.top).thenComparingInt(label -> label.bounds.left));
-            for (Label entry : nodes) labels.add(entry.text);
+            for (Label entry : nodes) {
+                labels.add(entry.text);
+                if (TaobaoOrderNavigation.flash(entry.text) && entry.node.isSelected()
+                        && entry.bounds.top < viewport.top + viewport.height() * .195) labels.add("闪购已选中");
+            }
         }
 
         private void read(AccessibilityNodeInfo node, int depth) {
@@ -2978,14 +3075,18 @@ public final class LiveOrderImport extends AccessibilityService {
             return false;
         }
 
-        List<String> receiptFields() {
+        List<ReceiptRows.Label> positioned() {
             List<ReceiptRows.Label> positioned = new ArrayList<>();
             for (Label label : nodes) {
                 Rect b = label.bounds;
                 positioned.add(new ReceiptRows.Label(label.text, b.left - viewport.left, b.top - viewport.top,
                         b.right - viewport.left, b.bottom - viewport.top));
             }
-            return ReceiptRows.enrich(positioned, viewport.width());
+            return positioned;
+        }
+
+        List<String> receiptFields() {
+            return ReceiptRows.enrich(positioned(), viewport.width());
         }
 
         List<String> orderRow(List<Label> anchors, int index) {

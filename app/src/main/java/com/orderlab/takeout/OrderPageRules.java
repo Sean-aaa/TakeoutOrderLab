@@ -321,7 +321,7 @@ public final class OrderPageRules {
     public static boolean isSafeCheckoutBarTrigger(String label) {
         String compact = clean(label).replace(" ", "");
         if (compact.isEmpty() || compact.length() > 14 || isForbiddenPaymentAction(compact)) return false;
-        return compact.equals("去结算") || compact.startsWith("去结算(") || compact.startsWith("去结算（");
+        return compact.matches("去结算(?:[（(]\\d+(?:件)?[)）]|[,，]?按钮)?");
     }
 
     public static boolean isSafeAddToCartButton(String label) {
@@ -520,7 +520,7 @@ public final class OrderPageRules {
     private static boolean hasFlashMarker(List<String> labels) {
         for (String label : labels) {
             String value = clean(label);
-            if ("闪购已选中".equals(value) || "淘宝闪购已选中".equals(value)) return true;
+            if (TaobaoOrderNavigation.selected(value)) return true;
         }
         return false;
     }

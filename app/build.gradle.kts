@@ -10,8 +10,8 @@ android {
         applicationId = "com.orderlab.takeout"
         minSdk = 30
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.7.5"
+        versionCode = 13
+        versionName = "0.7.6"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11

@@ -190,4 +190,36 @@ public class NavigationRegressionTest {
                 row("老地方烧烤食堂(横琴店)",165,1554,580),
                 row("外卖",855,1554,918)), W,H,BBQ));
     }
+
+    @Test public void taobaoFlashResultsWithStoreCardsAreNotSuggestionsAndMatchSameBrandBranch() {
+        List<String> taobaoResults = List.of(
+                "老地方烧烤", "闪购 超值外卖送到家", "综合", "销量", "速度", "外卖红包",
+                "老地方烧烤(横琴店)", "商家自配送", "月售300+ 起送¥18 满5免配送费");
+        assertFalse(StoreNavigation.suggestions(taobaoResults));
+        assertTrue(StoreNavigation.outsideStore(taobaoResults));
+
+        ReceiptRows.Label storeCard = new ReceiptRows.Label("老地方烧烤(横琴店)", 240, 620, 660, 675);
+        List<ReceiptRows.Label> rows = List.of(
+                new ReceiptRows.Label("老地方烧烤", 170, 175, 420, 225),
+                new ReceiptRows.Label("闪购 超值外卖送到家", 40, 285, 450, 330),
+                storeCard,
+                new ReceiptRows.Label("商家自配送", 940, 625, 1120, 670),
+                new ReceiptRows.Label("月售300+ 起送¥18 满5免配送费", 240, 690, 770, 735));
+        ReceiptRows.Label chosen = StoreNavigation.deliveryCard(rows, 1200, 2608, "老地方烧烤(横琴长隆店)", false);
+        assertSame(storeCard, chosen);
+    }
+
+    @Test public void meituanHiResResultMatchesWithFeeLineEvenWithoutBadge() {
+        ReceiptRows.Label storeCard = new ReceiptRows.Label("老地方烧烤(横琴长隆店)", 210, 560, 700, 610);
+        List<ReceiptRows.Label> rows = List.of(
+                new ReceiptRows.Label("老地方烧烤", 130, 175, 390, 225),
+                new ReceiptRows.Label("综合排序", 340, 420, 520, 470),
+                storeCard,
+                new ReceiptRows.Label("4.7 月售4000+ 起送¥19 免配送费", 210, 650, 790, 695),
+                new ReceiptRows.Label("老地方烧烤(横琴国际休闲旅游岛店)", 210, 1980, 860, 2030),
+                new ReceiptRows.Label("到店", 1090, 1985, 1160, 2025));
+        ReceiptRows.Label chosen = StoreNavigation.meituanTitle(rows, 1200, 2608, BBQ);
+        assertNotNull(chosen);
+        assertEquals("老地方烧烤(横琴长隆店)", StoreNavigation.cardName(chosen.text));
+    }
 }

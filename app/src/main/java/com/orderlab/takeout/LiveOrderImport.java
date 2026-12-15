@@ -1466,17 +1466,22 @@ public final class LiveOrderImport extends AccessibilityService {
                 List<String> ocrLines = new ArrayList<>();
                 for (ReceiptRows.Label row : frame.rows) ocrLines.add(row.text);
                 collectSanitizedScreenLines(run, ocrLines);
-                run.checkoutMergedLines.clear();
-                run.checkoutMergedLines.addAll(screen.labels);
+                // Keep Frame 1's top-of-checkout lines when reading Frame 2 after scrolling down!
+                if (!run.inspectCardScrolled) {
+                    run.checkoutMergedLines.clear();
+                    run.checkoutMergedLines.addAll(screen.labels);
+                }
                 run.checkoutMergedLines.addAll(ocrLines);
                 run.checkoutMergedFields.addAll(ReceiptRows.enrich(frame.rows, frame.width));
 
                 ReceiptRows.CheckoutSnapshot snap = ReceiptRows.checkoutFromSources(
                         frame.rows, frame.width, screen.positioned(), screen.viewport.width());
                 if (snap != null) {
-                    run.inspectMerchant = refineFromAccessibilityLabels(snap.merchant, screen.labels, true);
-                    run.inspectDish = refineFromAccessibilityLabels(snap.dishName, screen.labels, false);
-                } else {
+                    String nextMerchant = refineFromAccessibilityLabels(snap.merchant, screen.labels, true);
+                    String nextDish = refineFromAccessibilityLabels(snap.dishName, screen.labels, false);
+                    if (!StoreNavigation.keyword(nextMerchant).isEmpty()) run.inspectMerchant = nextMerchant;
+                    if (!nextDish.isEmpty()) run.inspectDish = nextDish;
+                } else if (!run.inspectCardScrolled || run.inspectedBaseline == null) {
                     schedule(1_200);
                     return;
                 }
@@ -1486,16 +1491,17 @@ public final class LiveOrderImport extends AccessibilityService {
                         new ArrayList<>(run.checkoutMergedLines),
                         new ArrayList<>(run.checkoutMergedFields),
                         Collections.emptyList(), img, System.currentTimeMillis());
-                run.inspectHasTotal = parsed != null && parsed.kind == LivePriceQuoteParser.QuoteKind.CHECKOUT_FINAL
+                boolean parsedFinal = parsed != null && parsed.kind == LivePriceQuoteParser.QuoteKind.CHECKOUT_FINAL
                         && parsed.finalTotalFen != null;
-                if (!StoreNavigation.keyword(run.inspectMerchant).isEmpty() && !run.inspectDish.isEmpty()
-                        && run.inspectHasTotal) {
+                run.inspectHasTotal |= parsedFinal;
+                if (parsedFinal && !StoreNavigation.keyword(run.inspectMerchant).isEmpty() && !run.inspectDish.isEmpty()) {
                     run.inspectedBaseline = new CheckoutBaseline(
                             platformLabel,
                             run.inspectMerchant, run.inspectDish,
                             img, parsed.finalTotalFen, System.currentTimeMillis());
                     run.bestQuote = parsed;
-
+                }
+                if (run.inspectedBaseline != null) {
                     // Gently scroll down ONCE in the safe middle zone (away from bottom 立即支付!) to read 吃货卡 ¥2.9 / 神券包 price
                     if (!run.inspectCardScrolled) {
                         run.inspectCardScrolled = true;
@@ -1512,8 +1518,16 @@ public final class LiveOrderImport extends AccessibilityService {
             }, ignored -> {
                 if (session != run) return;
                 run.visualPending = false;
+                if (run.inspectCardScrolled && run.inspectedBaseline != null) {
+                    finishInspectCheckout(run, "已识别当前结算页：" + run.inspectedBaseline.merchant + " · " + run.inspectedBaseline.dishName, true);
+                    return;
+                }
                 schedule(1_200);
             });
+            return;
+        }
+        if (run.inspectedBaseline != null) {
+            finishInspectCheckout(run, "已识别当前结算页：" + run.inspectedBaseline.merchant + " · " + run.inspectedBaseline.dishName, true);
             return;
         }
         // Fall back to the currently visible window, without reusing a previous shop.
@@ -2208,14 +2222,20 @@ public final class LiveOrderImport extends AccessibilityService {
                                           int width, int height, Rect bounds) {
         if (bounds.width() < 100 || bounds.height() < 200 || width <= 0 || height <= 0) return false;
         ReceiptRows.Label card = StoreNavigation.meituanTitle(rows, width, height, run.targetMerchant);
-        if (card == null) return false;
+        if (card == null) {
+            Log.d(DIAGNOSTICS, "meituan results no card target=" + run.targetMerchant + " rows=" + rows.size());
+            return false;
+        }
         if (run.storeCardTaps >= 2) {
             finish("两次点击后仍在美团列表，已跳过该店", true);
             return true;
         }
         AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root == null || root.getWindowId() != screen.windowId
-                || !MEITUAN.equals(String.valueOf(root.getPackageName()))) return false;
+        if (root != null) {
+            String rootPkg = String.valueOf(root.getPackageName());
+            // Allow when Meituan is active, or when our own overlay pill briefly owns root focus.
+            if (!MEITUAN.equals(rootPkg) && !getPackageName().equals(rootPkg)) return false;
+        }
         // Retry toward the start of the title, never on the coupon, product row or badge.
         float ratio = run.storeCardTaps == 0 ? .50f : .20f;
         float x = bounds.left + (card.left + (card.right - card.left) * ratio) * bounds.width() / width;
@@ -2223,6 +2243,7 @@ public final class LiveOrderImport extends AccessibilityService {
         Path path = new Path();
         path.moveTo(x, y);
         if (!dispatch(path, 85)) return false;
+        Log.d(DIAGNOSTICS, "meituan results tapped card=" + card.text + " tap#" + (run.storeCardTaps + 1));
         recordCard(run, card.text);
         showSwitchOverlayPill("饭价簿 · 正在核对美团外卖门店", getPackageName());
         return true;
@@ -2230,7 +2251,8 @@ public final class LiveOrderImport extends AccessibilityService {
 
     private void recordCard(Session run, String text) {
         // Keep the source order unchanged. Use the selected branch for this platform only.
-        if (MEITUAN.equals(run.packageName)) run.targetMerchant = StoreNavigation.cardName(text);
+        String selected = StoreNavigation.cardName(text);
+        if (!selected.isEmpty()) run.targetMerchant = selected;
         run.matchedCardTapped = true;
         run.storeCardTaps++;
         run.checkoutAttempts = 0;

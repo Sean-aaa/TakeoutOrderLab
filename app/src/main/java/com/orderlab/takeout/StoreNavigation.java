@@ -31,7 +31,7 @@ final class StoreNavigation {
     }
 
     static String keyword(String raw) {
-        String base = name(raw).replaceFirst("\\([^()]{1,24}\\)$", "").trim();
+        String base = name(raw).replaceFirst("\\([^()]{1,24}\\)?$", "").trim();
         String core = base.split("[·•・]", 2)[0].trim();
         return core.length() >= 2 ? core : base;
     }
@@ -122,27 +122,35 @@ final class StoreNavigation {
                     || text.matches(".*(搜索结果|仍然搜索|也喜欢|为您推荐|大家还在搜|月售|起送|[¥￥]).*")
                     || text.endsWith("到店") || text.endsWith("团购")) continue;
             String candidate = cardName(text);
+            boolean exact = matches(target, candidate);
             boolean same = wanted.equalsIgnoreCase(brand(candidate));
-            if (meituan ? !same : !matches(target, candidate)) continue;
+            if (meituan ? !same : (!exact && !same)) continue;
             boolean delivery = text.endsWith("外卖") || text.endsWith("闪购");
             boolean dineIn = false;
+            int rowCenterY = (r.top + r.bottom) / 2;
+            int badgeTolY = Math.max(55, (int) (width * .065));
             for (ReceiptRows.Label peer : rows) {
-                if (peer == r || peer.left < width * .70
-                        || Math.abs((peer.top + peer.bottom) - (r.top + r.bottom)) > width * .075) continue;
+                if (peer == r || peer.left < width * .68
+                        || Math.abs((peer.top + peer.bottom) / 2 - rowCenterY) > badgeTolY) continue;
                 String badge = peer.text.replaceAll("\\s+", "");
                 dineIn |= badge.matches("到店|团购|堂食");
-                delivery |= badge.matches("外卖|闪购|配送");
+                delivery |= badge.matches("外卖|闪购|配送|商家自配送?|闪购准时达|美团专送|美团快送");
             }
             if (dineIn) continue;
-            if (meituan && !delivery) {
-                // Small badges are sometimes lost by OCR. The fee line also identifies delivery.
+            if (!delivery) {
+                // Small badges are sometimes lost by OCR. The fee line below the title also identifies delivery.
+                int feeMaxY = r.bottom + Math.max(120, (int) (height * .06));
                 for (ReceiptRows.Label peer : rows) {
-                    if (peer.top >= r.top && peer.top < r.bottom + width * .075
-                            && peer.text.matches(".*(起送|免配送费|配送[¥￥]).*")) delivery = true;
+                    if (peer == r || peer.top < r.top || peer.top > feeMaxY) continue;
+                    String pText = peer.text.replaceAll("\\s+", "");
+                    if (pText.matches(".*(起送|免配送费|配送[¥￥]|配送约|满\\d+免配送).*")) {
+                        delivery = true;
+                        break;
+                    }
                 }
             }
             if (meituan && !delivery) continue;
-            int priority = (same ? 4 : 0) + (delivery ? 2 : 0) + 1;
+            int priority = (!meituan && exact ? 6 : 0) + (same ? 4 : 0) + (delivery ? 2 : 0) + 1;
             if (priority > rank || (priority == rank && r.top < best.top)) {
                 best = r;
                 rank = priority;
@@ -203,20 +211,26 @@ final class StoreNavigation {
 
     static boolean suggestions(List<String> lines) {
         if (lines == null) return false;
+        boolean flashBanner = false;
+        boolean hasStoreResultCards = false;
         for (String line : lines) {
             if (line == null) continue;
             String s = line.replaceAll("\\s+", "");
             if (s.matches(".*约?\\d+个结果.*") || s.startsWith("查找“") || s.startsWith("查找\"")
-                    || s.contains("超值外卖送到家") || s.contains("附近暂无你要找的商家")
+                    || s.contains("附近暂无你要找的商家")
                     || s.contains("搜索发现") || s.contains("搜宝贝")) return true;
+            if (s.contains("超值外卖送到家")) flashBanner = true;
+            if (s.matches(".*(起送|免配送费|配送约|月售\\d+).*") || s.equals("外卖红包")) {
+                hasStoreResultCards = true;
+            }
         }
-        return false;
+        return flashBanner && !hasStoreResultCards;
     }
 
     static boolean outsideStore(List<String> lines) {
         if (suggestions(lines)) return true;
         if (lines != null) for (String s : lines) {
-            if (s != null && s.matches(".*(综合排序|销量最高|距离优先|红包最大|社群福利|限量叠加红包|搜索结果|附近商家|领券中心).*")) return true;
+            if (s != null && s.matches(".*(超值外卖送到家|外卖红包|综合排序|销量最高|距离优先|红包最大|社群福利|限量叠加红包|搜索结果|附近商家|领券中心).*")) return true;
         }
         return false;
     }
